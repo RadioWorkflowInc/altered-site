@@ -16,7 +16,8 @@ body{margin:0;background:#02416F}
 a{color:#9FD3FF}a:hover{color:#FFFFFF}
 input,select,button,textarea{font-family:inherit}
 img{max-width:100%}
-@media (max-width:640px){.head-cta,.hero-pill{display:none!important}header nav{width:100%;margin-left:0!important;gap:0 18px!important;font-size:13px!important}header nav a{padding:6px 0!important}.hero{padding-top:16px!important;gap:16px!important}}
+.hero-art{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 4%,#000 96%,transparent 100%),linear-gradient(to bottom,transparent 0,#000 6%);-webkit-mask-composite:source-in;mask-image:linear-gradient(to right,transparent 0,#000 4%,#000 96%,transparent 100%),linear-gradient(to bottom,transparent 0,#000 6%);mask-composite:intersect}
+@media (max-width:640px){.hero-copy{padding-bottom:8px!important}.head-cta,.hero-pill{display:none!important}header nav{width:100%;margin-left:0!important;gap:0 18px!important;font-size:13px!important}header nav a{padding:6px 0!important}.hero{padding-top:8px!important}}
 </style>
 </head>
 <body>
@@ -37,8 +38,8 @@ img{max-width:100%}
 </header>
 
 <section id="top" style="background: #02416F">
-<div class="hero" style="max-width: 1240px; margin: 0 auto; padding: 28px 24px 28px; display: flex; flex-wrap: wrap-reverse; gap: 24px 40px; align-items: center">
-<div style="flex: 1 1 400px; min-width: 0; display: flex; flex-direction: column; gap: 18px; align-items: flex-start">
+<div class="hero" style="max-width: 1320px; margin: 0 auto; padding: 20px 24px 0; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: flex-end">
+<div class="hero-copy" style="flex: 1 1 400px; min-width: 0; align-self: center; padding: 16px 0 28px; display: flex; flex-direction: column; gap: 18px; align-items: flex-start">
 <p class="hero-pill" style="margin: 0; display: flex; align-items: center; gap: 10px; border: 1px solid rgba(255,255,255,0.3); border-radius: 999px; padding: 7px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase"><span style="width: 8px; height: 8px; border-radius: 50%; background: #9FD3FF"></span>One hour · Every week · Any format</p>
 <h1 style="margin: 0; font-weight: 800; font-size: clamp(2rem, 4vw, 3.4rem); line-height: 1.05; letter-spacing: -0.03em">Real stories. <span style="color: #9FD3FF">Your music.</span> Real hope.</h1>
 <p style="margin: 0; max-width: 34rem; font-size: 18px; line-height: 1.5; color: #E3F0FB">Eight honest breaks from Fletcher Ford. Six songs your station picks. One hour that sounds like it was made in your building.</p>
@@ -47,9 +48,10 @@ img{max-width:100%}
 <a href="#podcast" style="border: 1px solid rgba(255,255,255,0.45); color: #FFFFFF; text-decoration: none; font-weight: 600; padding: 15px 26px; border-radius: 14px; display: flex; align-items: center; gap: 10px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d="M2 1l11 6-11 6z" fill="#9FD3FF"/></svg>Hear this week</a>
 </div>
 </div>
-<img src="assets/altered-banner.jpg" alt="Altered with Fletcher Ford. Music. Faith. Perspective." width="1672" height="941" style="flex: 1.35 1 440px; min-width: 0; width: 100%; max-width: 760px; height: auto; display: block; margin: 0 auto; border-radius: 20px; box-shadow: 0 18px 50px rgba(1,24,43,0.45)">
+<img class="hero-art" src="assets/altered-banner.jpg" alt="Altered with Fletcher Ford. Music. Faith. Perspective." width="1672" height="941" style="flex: 1.6 1 460px; min-width: 0; width: 100%; max-width: 860px; height: auto; display: block; margin: 0 auto">
 </div>
-<div style="max-width: 1240px; margin: 0 auto; padding: 0 24px 28px; display: flex; flex-wrap: wrap; gap: 16px">
+<div style="background: #01335A; border-top: 1px solid #2F6A99">
+<div style="max-width: 1240px; margin: 0 auto; padding: 28px 24px 24px; display: flex; flex-wrap: wrap; gap: 16px">
 <a href="listen.html" style="flex: 1 1 260px; min-width: 0; background: rgba(1,42,73,0.55); border: 1px solid rgba(255,255,255,0.16); border-radius: 18px; padding: 18px 22px; text-decoration: none; color: #FFFFFF; display: flex; flex-direction: column; gap: 4px">
 <span style="font-size: 12px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: #9FD3FF">Listeners</span>
 <span style="font-weight: 700; font-size: 20px; line-height: 1.2">Hear the Show</span>
@@ -69,13 +71,14 @@ img{max-width:100%}
 <span style="font-weight: 600; font-size: 15px; color: #9FD3FF">Talk to us →</span>
 </a>
 </div>
-<div style="max-width: 1240px; margin: 0 auto; padding: 0 24px 56px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px"><span style="font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; font-size: 12px; color: #9FD3FF; margin-right: 6px">Fits your format</span>
+<div style="max-width: 1240px; margin: 0 auto; padding: 0 24px 40px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px"><span style="font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; font-size: 12px; color: #9FD3FF; margin-right: 6px">Fits your format</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">CCM</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">Alternative</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">AC</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">Country</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">Rock</span>
 <span style="border: 1px solid rgba(255,255,255,0.28); background: rgba(1,42,73,0.35); border-radius: 999px; padding: 8px 16px">Classic Hits</span>
+</div>
 </div>
 </section>
 
