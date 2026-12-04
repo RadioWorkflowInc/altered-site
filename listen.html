@@ -48,13 +48,63 @@ img{max-width:100%}
 <p style="margin: 0; font-weight: 700; font-size: 18px">Airs Sunday, December 6 at 9 a.m. The podcast edition posts after it airs.</p>
 <a href="https://thefletcherfordshow.podbean.com" style="align-self: flex-start; background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; padding: 15px 26px; border-radius: 14px">Open the podcast on Podbean</a>
 </div>
-</div>
 <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
 <div style="background: #01335A; border: 1px solid #2F6A99; border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 10px"><h3 style="margin: 0; font-weight: 800; font-size: 20px">Subscribe</h3><div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 14px; font-weight: 700"><a href="https://thefletcherfordshow.podbean.com" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none">Follow on Podbean</a><a href="https://feed.podbean.com/thefletcherfordshow/feed.xml" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none">RSS feed</a></div></div>
 <div style="background: #01335A; border: 1px solid #2F6A99; border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 6px"><h3 style="margin: 0; font-weight: 800; font-size: 20px">On the radio</h3><p style="margin: 0; color: #D5E6F6">Sundays at 9 a.m. on Planet 93.9, Hog Country Radio Network and Star Radio Network.</p></div>
 </div>
 </div>
 </section>
+<section id="episodes" style="max-width: 1240px; margin: 0 auto; padding: 72px 24px; display: flex; flex-direction: column; gap: 28px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p style="margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: #9FD3FF">All episodes</p>
+<h2 style="margin: 0; font-weight: 800; font-size: clamp(2rem, 4.2vw, 3.25rem); line-height: 1.05; letter-spacing: -0.03em" id="pc-title">Altered with Fletcher Ford</h2>
+<p style="margin: 0; max-width: 46rem; font-size: 18px; color: #D5E6F6" id="pc-desc">Every episode of the podcast, newest first. Press play on any of them.</p>
+<p style="margin: 0; font-size: 14px; font-weight: 600; color: #9FD3FF" id="pc-meta"></p>
+</div>
+<ol id="pc-list" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px"><li style="color: #D5E6F6">Loading episodes…</li></ol>
+</section>
+<style>
+.pc-ep{background:#01335A;border:1px solid #2F6A99;border-radius:20px;padding:22px;display:flex;flex-wrap:wrap;gap:20px}
+.pc-ep img{width:120px;height:120px;flex:none;border-radius:14px;object-fit:cover;background:#012A49}
+.pc-body{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.pc-kicker{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#9FD3FF}
+.pc-body h3{margin:0;font-weight:800;font-size:22px;line-height:1.2}
+.pc-body p{margin:0;color:#D5E6F6;font-size:16px;white-space:pre-line}
+.pc-body audio{width:100%;margin-top:6px}
+.pc-body a{font-weight:700;font-size:14px}
+</style>
+<script>
+(function(){
+var FEED='https://feed.podbean.com/thefletcherfordshow/feed.xml',list=document.getElementById('pc-list');
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function plain(h){var d=new DOMParser().parseFromString('<div>'+(h||'').replace(/<\/p>|<br\s*\/?>/gi,'$&\n')+'</div>','text/html');Array.prototype.forEach.call(d.querySelectorAll('script,style'),function(n){n.remove()});return (d.body.textContent||'').replace(/\n{3,}/g,'\n\n').trim()}
+function mins(d){if(!d)return '';var s=/^\d+$/.test(d)?+d:d.split(':').reduce(function(a,b){return a*60+(+b||0)},0);return s?Math.max(1,Math.round(s/60))+' min':''}
+function tag(n,name){var x=n.getElementsByTagName(name)[0];return x?x.textContent.trim():''}
+function fail(){list.innerHTML='';var li=el('li'),a=el('a',null,'Open all episodes on Podbean');a.href='https://thefletcherfordshow.podbean.com';li.appendChild(a);list.appendChild(li)}
+fetch(FEED).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){
+ var doc=new DOMParser().parseFromString(t,'text/xml'),ch=doc.querySelector('channel');if(!ch)return fail();
+ var ct=ch.querySelector(':scope > title'),cd=ch.querySelector(':scope > description'),cat=ch.getElementsByTagName('itunes:category')[0];
+ var cover=(ch.querySelector(':scope > image > url')||{}).textContent||'assets/altered-banner.jpg';
+ if(ct&&ct.textContent.trim())document.getElementById('pc-title').textContent=ct.textContent.trim();
+ if(cd&&plain(cd.textContent))document.getElementById('pc-desc').textContent=plain(cd.textContent);
+ var items=doc.querySelectorAll('item');
+ document.getElementById('pc-meta').textContent=[items.length+(items.length===1?' episode':' episodes'),cat?cat.getAttribute('text'):'','Free on Podbean'].filter(Boolean).join(' · ');
+ if(!items.length)return fail();
+ list.innerHTML='';
+ Array.prototype.forEach.call(items,function(it){
+  var enc=it.querySelector('enclosure'),im=it.getElementsByTagName('itunes:image')[0],pd=it.querySelector('pubDate'),dt=pd?new Date(pd.textContent):null;
+  var date=dt&&!isNaN(dt)?dt.toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):'',n=tag(it,'itunes:episode'),len=mins(tag(it,'itunes:duration'));
+  var li=el('li','pc-ep'),img=el('img');img.src=im?im.getAttribute('href'):cover;img.alt='';img.loading='lazy';
+  var b=el('div','pc-body');
+  b.appendChild(el('span','pc-kicker',[n?'Episode '+n:'',date,len].filter(Boolean).join(' · ')));
+  b.appendChild(el('h3',null,(it.querySelector('title')||{}).textContent||'Episode'));
+  var d=plain(tag(it,'description')||tag(it,'itunes:summary'));if(d)b.appendChild(el('p',null,d));
+  if(enc){var a=el('audio');a.controls=true;a.preload='none';a.src=enc.getAttribute('url');a.addEventListener('play',function(){Array.prototype.forEach.call(list.querySelectorAll('audio'),function(o){if(o!==a)o.pause()})});b.appendChild(a)}
+  var lk=tag(it,'link');if(/^https:\/\//.test(lk)){var x=el('a',null,'Episode page on Podbean →');x.href=lk;b.appendChild(x)}
+  li.appendChild(img);li.appendChild(b);list.appendChild(li)});
+}).catch(fail);
+})();
+</script>
 <footer style="background: #012A49">
 <div style="max-width: 1240px; margin: 0 auto; padding: 56px 24px 36px; display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between">
 <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 900; font-size: 48px; line-height: 0.9; letter-spacing: -0.045em">Altered</span><span style="font-weight: 800">with Fletcher Ford</span><span style="font-size: 14px; color: #D5E6F6">Music. Faith. Perspective.</span><span style="font-size: 14px; color: #FFFFFF; font-weight: 600">info@alteredradio.com · 815-264-2289</span></div>

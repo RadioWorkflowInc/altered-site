@@ -88,7 +88,13 @@ img{max-width:100%}
 <p style="margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: #9FD3FF">The podcast</p>
 <h2 style="margin: 0; font-weight: 800; font-size: clamp(2.25rem, 4.6vw, 3.75rem); line-height: 1.05; letter-spacing: -0.025em">Every episode, <span style="color: #9FD3FF">in your pocket</span></h2>
 <p style="margin: 0; max-width: 32rem; font-size: 18px; color: #D5E6F6">Fletcher's stories in 20 to 30 minutes. Tap any episode to play it right here. New ones show up on their own as soon as they post.</p>
-<a href="https://thefletcherfordshow.podbean.com" style="border: 1px solid rgba(255,255,255,0.5); color: #FFFFFF; text-decoration: none; font-weight: 700; padding: 14px 24px; border-radius: 14px">Follow on Podbean</a>
+<div id="ap-notes" hidden style="display: none; align-self: stretch; max-width: 34rem; background: #01335A; border: 1px solid #2F6A99; border-radius: 20px; padding: 22px; flex-direction: column; gap: 8px">
+<span id="ap-nk" style="font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #9FD3FF"></span>
+<strong id="ap-nt" style="font-weight: 800; font-size: 22px; line-height: 1.2"></strong>
+<p id="ap-nd" style="margin: 0; color: #D5E6F6; font-size: 16px; display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden"></p>
+<a id="ap-nl" href="listen.html#episodes" style="font-weight: 700; font-size: 14px">Full notes for every episode →</a>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 12px"><a href="https://thefletcherfordshow.podbean.com" style="border: 1px solid rgba(255,255,255,0.5); color: #FFFFFF; text-decoration: none; font-weight: 700; padding: 14px 24px; border-radius: 14px">Follow on Podbean</a><a href="listen.html#episodes" style="border: 1px solid rgba(255,255,255,0.5); color: #FFFFFF; text-decoration: none; font-weight: 700; padding: 14px 24px; border-radius: 14px">All episodes</a></div>
 </div>
 <div class="ap-phone" id="ap">
 <div class="ap-screen">
@@ -145,7 +151,7 @@ var audio=$('ap-audio'),list=$('ap-list'),eps=[],cur=-1;
 function fmt(s){s=Math.max(0,Math.floor(s||0));var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+(m<10?'0':''):'')+m+':'+(x<10?'0':'')+x}
 function secs(d){if(!d)return 0;if(/^\d+$/.test(d))return +d;return d.split(':').reduce(function(a,b){return a*60+(+b||0)},0)}
 function icon(playing){$('ap-icon').setAttribute('d',playing?'M6 4h4v16H6zM14 4h4v16h-4z':'M7 4l14 8-14 8z');$('ap-play').setAttribute('aria-label',playing?'Pause':'Play')}
-function show(i){cur=i;var e=eps[i];$('ap-title').textContent=e.title;$('ap-date').textContent=e.date;$('ap-dur').textContent=fmt(e.dur);$('ap-cur').textContent='0:00';$('ap-seek').value=0;$('ap-cover').src=e.img;
+function show(i){cur=i;var e=eps[i];var nb=$('ap-notes');if(nb){nb.hidden=false;nb.style.display='flex';$('ap-nk').textContent=[e.num?'Episode '+e.num:'',e.date,e.dur?Math.max(1,Math.round(e.dur/60))+' min':''].filter(Boolean).join(' · ');$('ap-nt').textContent=e.title;$('ap-nd').textContent=e.desc}$('ap-title').textContent=e.title;$('ap-date').textContent=e.date;$('ap-dur').textContent=fmt(e.dur);$('ap-cur').textContent='0:00';$('ap-seek').value=0;$('ap-cover').src=e.img;
  Array.prototype.forEach.call(list.querySelectorAll('button'),function(b,j){if(j===i)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current')})}
 function play(i){if(i<0||i>=eps.length)return;if(i!==cur||!audio.src){show(i);audio.src=eps[i].audio}var p=audio.play();if(p&&p.catch)p.catch(function(){icon(false)})}
 $('ap-play').onclick=function(){if(!eps.length)return;if(cur<0||!audio.src)return play(Math.max(cur,0));if(audio.paused){var p=audio.play();if(p&&p.catch)p.catch(function(){icon(false)})}else audio.pause()};
@@ -162,7 +168,8 @@ fetch(FEED).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t)
   var enc=it.querySelector('enclosure');if(!enc)return;
   var im=it.getElementsByTagName('itunes:image')[0],du=it.getElementsByTagName('itunes:duration')[0],pd=it.querySelector('pubDate');
   var dt=pd?new Date(pd.textContent):null;
-  eps.push({title:(it.querySelector('title')||{}).textContent||'Episode',audio:enc.getAttribute('url'),img:im?im.getAttribute('href'):chan,dur:secs(du?du.textContent:''),date:dt&&!isNaN(dt)?dt.toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):''});
+  var ds=it.querySelector('description'),nu=it.getElementsByTagName('itunes:episode')[0];var dp=new DOMParser().parseFromString('<div>'+(ds?ds.textContent:'').replace(/<\/p>|<br\s*\/?>/gi,'$& ')+'</div>','text/html');Array.prototype.forEach.call(dp.querySelectorAll('script,style'),function(n){n.remove()});var dd=dp.body.textContent.replace(/\s+/g,' ').trim();
+  eps.push({desc:dd,num:nu?nu.textContent.trim():'',title:(it.querySelector('title')||{}).textContent||'Episode',audio:enc.getAttribute('url'),img:im?im.getAttribute('href'):chan,dur:secs(du?du.textContent:''),date:dt&&!isNaN(dt)?dt.toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):''});
  });
  if(!eps.length)return fail();
  eps.forEach(function(e,i){var li=document.createElement('li'),b=document.createElement('button');b.type='button';
