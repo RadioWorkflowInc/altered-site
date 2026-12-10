@@ -69,7 +69,7 @@ img{max-width:100%}
 <aside class="p-side">
 <section class="p-card"><h2>Shows in the pipeline</h2><p class="p-muted p-small">Press a show to open it and change it.</p><ol class="p-list" id="pipe"></ol></section>
 <section class="p-card"><h2>Stations</h2><p class="p-muted p-small">New requests wait here until you approve them.</p><ul class="p-list" id="stations"></ul><p id="s-msg" class="p-msg" role="status"></p></section>
-<section class="p-card"><h2>Updates on its own when you publish</h2><p class="p-muted p-small"><b>Station portal:</b> the show, its files and the download-all.</p><p class="p-muted p-small"><b>Home page:</b> title, summary, air date and break list, starting on the air date.</p><p class="p-muted p-small"><b>Listen page:</b> new episodes come in from your Podbean feed.</p></section>
+<section class="p-card"><h2>Updates on its own when you publish</h2><p class="p-muted p-small"><b>Station portal:</b> the show, its files and the download-all.</p><p class="p-muted p-small"><b>Station email:</b> every approved station that asked for it is emailed the first time a show is published.</p><p class="p-muted p-small"><b>Home page:</b> title, summary, air date and break list, starting on the air date.</p><p class="p-muted p-small"><b>Listen page:</b> new episodes come in from your Podbean feed.</p></section>
 </aside>
 </div>
 </main>
@@ -84,51 +84,42 @@ img{max-width:100%}
 </div>
 </footer>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="assets/portal-config.js"></script>
 <script src="assets/portal.js"></script>
 <script>
 (function () {
   var A = window.Altered, $ = A.$, el = A.el;
-  var shows = [], stations = [], editing = null;   // editing = show row being changed, or null for a new one
-  var picked = {};                                 // n -> {file, seconds}
+  var shows = [], stations = [], editing = null, nextNum = 101, airNumber = null, mailOn = false;
+  var picked = {};   // break number -> {file, seconds}
 
   function gate(kind, text) { A.msg($('gate'), kind, text); }
   function say(kind, text) { A.msg($('f-msg'), kind, text); }
 
   async function start() {
-    if (!A.configured) return gate('info', 'The upload page is being set up. It turns on once the site is connected to its accounts-and-files service.');
+    if (!A.configured) return gate('info', 'The upload page is being set up. It turns on once the portal service is running on Google Cloud.');
     var me = await A.me();
     if (!me) { location.href = 'affiliates.html'; return; }
     var who = $('who');
-    who.textContent = 'Signed in as ' + me.user.email + ' · ';
+    who.textContent = 'Signed in as ' + me.email + ' · ';
     who.appendChild(el('button', { class: 'p-link', type: 'button', text: 'Log out', onclick: A.signOut }));
     who.appendChild(document.createTextNode(' · '));
     who.appendChild(el('a', { href: 'portal.html', text: 'Station view' }));
-    if (!me.station || !me.station.is_admin) return gate('err', 'This page is for the show team only.');
+    if (!me.is_admin) return gate('err', 'This page is for the show team only.');
     $('gate').textContent = '';
     $('app').classList.remove('p-hide');
-    await reload();
+    try { await reload(); } catch (e) { return say('err', A.err(e)); }
     blank();
   }
 
   async function reload() {
-    var q = await A.sb.from('shows').select('*, breaks(*)').order('number', { ascending: true });
-    if (q.error) return say('err', A.err(q.error));
-    shows = q.data || [];
-    shows.forEach(function (s) { (s.breaks || []).sort(function (a, b) { return a.n - b.n; }); });
-    var st = await A.sb.from('stations').select('*').order('created_at', { ascending: true });
-    stations = st.data || [];
+    var d = await A.api('GET', '/api/shows');
+    shows = d.shows; nextNum = d.next_number; airNumber = d.on_air;
+    var st = await A.api('GET', '/api/admin/stations');
+    stations = st.stations; mailOn = st.mail_enabled;
     renderPipe(); renderStations();
   }
 
-  function nextNumber() {
-    var max = 0;
-    shows.forEach(function (s) { if (s.number > max) max = s.number; });
-    return max ? max + 1 : A.first;
-  }
-
-  function currentNumber() { return editing ? editing.number : nextNumber(); }
+  function currentNumber() { return editing ? editing.number : nextNum; }
 
   function hint() {
     var n = currentNumber();
@@ -138,7 +129,7 @@ img{max-width:100%}
 
   function blank() {
     editing = null; picked = {};
-    $('f-num').value = nextNumber();
+    $('f-num').value = nextNum;
     $('f-title').value = ''; $('f-date').value = ''; $('f-sum').value = '';
     for (var n = 1; n <= 8; n++) { $('b-t' + n).value = ''; $('b-f' + n).value = ''; $('b-s' + n).textContent = 'No file yet'; }
     $('notify').classList.add('p-hide');
@@ -150,32 +141,30 @@ img{max-width:100%}
     $('f-num').value = s.number;
     $('f-title').value = s.title || ''; $('f-date').value = s.air_date || ''; $('f-sum').value = s.summary || '';
     for (var n = 1; n <= 8; n++) {
-      var b = (s.breaks || []).filter(function (x) { return x.n === n; })[0];
+      var b = s.breaks.filter(function (x) { return x.n === n; })[0];
       $('b-t' + n).value = b ? b.title : '';
       $('b-f' + n).value = '';
-      $('b-s' + n).textContent = b && b.file_path ? 'Uploaded · ' + A.len(b.seconds) : 'No file yet';
+      $('b-s' + n).textContent = b && b.has_file ? 'Uploaded as ' + b.file_name + ' · ' + A.len(b.seconds) : 'No file yet';
     }
     $('notify').classList.add('p-hide');
-    say('info', '');
     hint(); renderPipe();
-    $('form').scrollIntoView({ behavior: 'smooth' });
   }
 
   function renderPipe() {
     var pipe = $('pipe'); pipe.textContent = '';
-    var air = A.onAir(shows);
-    var list = shows.slice().sort(function (a, b) { return a.number - b.number; });
-    if (!list.length) pipe.appendChild(el('li', {}, [el('span', { class: 'p-muted p-small', text: 'No shows yet. Your first upload will be show ' + A.first + '.' })]));
-    list.forEach(function (s) {
+    var air = shows.filter(function (s) { return s.number === airNumber; })[0];
+    if (!shows.length) pipe.appendChild(el('li', {}, [el('span', { class: 'p-muted p-small', text: 'No shows yet. Your first upload will be show ' + nextNum + '.' })]));
+    shows.forEach(function (s) {
       var tag = s.status === 'draft' ? 'Draft' : (s === air ? 'On air' : (air && s.air_date < air.air_date ? 'Aired' : 'Published'));
+      var mine = editing && editing.number === s.number;
       pipe.appendChild(el('li', {}, [
-        el('button', { class: 'p-link', type: 'button', text: String(s.number), style: 'color:#9FD3FF;width:44px;text-align:left', onclick: function () { open(s); } }),
+        el('button', { class: 'p-link', type: 'button', text: String(s.number), style: 'color:#9FD3FF;width:44px;text-align:left', onclick: function () { say('info', ''); open(s); $('form').scrollIntoView({ behavior: 'smooth' }); } }),
         el('span', { class: 'p-grow p-small p-muted', text: (s.air_date ? 'Airs ' + A.dateShort(s.air_date) : 'No date') + (s.title ? ' · ' + s.title : '') }),
-        el('span', { class: 'p-tag' + (editing === s ? ' hot' : ''), text: editing === s ? 'Open' : tag })
+        el('span', { class: 'p-tag' + (mine ? ' hot' : ''), text: mine ? 'Open' : tag })
       ]));
     });
     if (!editing) pipe.appendChild(el('li', {}, [
-      el('span', { style: 'color:#9FD3FF;font-weight:800;width:44px', text: String(nextNumber()) }),
+      el('span', { style: 'color:#9FD3FF;font-weight:800;width:44px', text: String(nextNum) }),
       el('span', { class: 'p-grow p-small p-muted', text: 'New show' }),
       el('span', { class: 'p-tag hot', text: 'This upload' })
     ]));
@@ -189,9 +178,8 @@ img{max-width:100%}
       var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : 'Approve' });
       btn.addEventListener('click', async function () {
         btn.disabled = true;
-        var r = await A.sb.from('stations').update({ approved: !s.approved }).eq('id', s.id);
-        if (r.error) { btn.disabled = false; return A.msg($('s-msg'), 'err', A.err(r.error)); }
-        await reload();
+        try { await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), { approved: !s.approved }); await reload(); }
+        catch (e) { btn.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
       });
       box.appendChild(el('li', {}, [
         el('span', { class: 'p-grow' }, [
@@ -231,60 +219,50 @@ img{max-width:100%}
     e.target.value = '';
   });
 
-  async function save(status) {
+  async function save(publish) {
     var num = currentNumber(), title = $('f-title').value.trim(), date = $('f-date').value, summary = $('f-sum').value.trim();
-    var existing = {};
-    ((editing && editing.breaks) || []).forEach(function (b) { existing[b.n] = b; });
-    if (!date) return say('err', 'Pick the air date first. It is part of the folder name for the files.');
-    if (editing && editing.air_date && editing.air_date !== date) {
-      for (var c = 1; c <= 8; c++) if (existing[c] && existing[c].file_path && !picked[c])
-        return say('err', 'This show already has files saved under ' + A.dateLong(editing.air_date) + '. To move it to a new air date, choose the eight files again so they are saved under the new date.');
-    }
-    if (status === 'published') {
+    var has = {};
+    ((editing && editing.breaks) || []).forEach(function (b) { has[b.n] = b.has_file; });
+    if (publish) {
       if (!title) return say('err', 'Give the show a title before publishing.');
-      for (var m = 1; m <= 8; m++) if (!picked[m] && !(existing[m] && existing[m].file_path)) return say('err', 'Break ' + A.pad2(m) + ' has no file yet. All eight are needed to publish.');
+      if (!date) return say('err', 'Pick the air date before publishing.');
+      for (var m = 1; m <= 8; m++) if (!picked[m] && !has[m]) return say('err', 'Break ' + A.pad2(m) + ' has no file yet. All eight are needed to publish.');
     }
-    var dupe = shows.filter(function (s) { return s.number !== num && s.air_date === date; })[0];
+    var dupe = date && shows.filter(function (s) { return s.number !== num && s.air_date === date; })[0];
     if (dupe && !window.confirm('Show ' + dupe.number + ' already has that air date. Save this one with the same date anyway?')) return;
-
-    if (status === 'draft' && editing && editing.status === 'published' && !window.confirm('Show ' + num + ' is already published. Saving it as a draft hides it from stations until you publish again. Continue?')) return;
+    var wasPublished = editing && editing.status === 'published';
+    if (!publish && wasPublished && !window.confirm('Show ' + num + ' is already published. Saving it as a draft hides it from stations until you publish again. Continue?')) return;
 
     $('save-draft').disabled = $('publish').disabled = true;
     try {
-      var row = { number: num, title: title, air_date: date, summary: summary, status: status };
-      if (status === 'published' && !(editing && editing.published_at)) row.published_at = new Date().toISOString();
-      var r = await A.sb.from('shows').upsert(row);
-      if (r.error) throw r.error;
-
-      var total = 0, rows = [];
-      for (var n = 1; n <= 8; n++) {
-        var b = existing[n] || {}, t = $('b-t' + n).value.trim(), path = b.file_path || null, sec = Number(b.seconds) || 0;
-        if (picked[n]) {
-          path = A.folder(num, date) + '/' + A.fileName(num, n);
-          say('info', 'Uploading ' + A.fileName(num, n) + ' (' + n + ' of 8)...');
-          var up = await A.sb.storage.from('shows').upload(path, picked[n].file, { upsert: true, contentType: 'audio/mpeg' });
-          if (up.error) throw up.error;
-          sec = picked[n].seconds;
-        }
-        if (path || t) rows.push({ show_number: num, n: n, title: t || 'Break ' + A.pad2(n), seconds: sec, file_path: path });
-        total += sec;
+      var rows = [];
+      for (var n = 1; n <= 8; n++) rows.push({ n: n, title: $('b-t' + n).value.trim() || 'Break ' + A.pad2(n) });
+      var body = { title: title, air_date: date || null, summary: summary, breaks: rows };
+      if (!publish) body.status = 'draft';
+      await A.api('PUT', '/api/admin/shows/' + num, body);
+      var todo = Object.keys(picked).map(Number).sort(function (a, b) { return a - b; });
+      for (var k = 0; k < todo.length; k++) {
+        var bn = todo[k], f = new FormData();
+        f.append('seconds', String(picked[bn].seconds));
+        f.append('title', rows[bn - 1].title);
+        f.append('file', picked[bn].file, A.fileName(num, bn));
+        say('info', 'Uploading ' + A.fileName(num, bn) + ' (' + (k + 1) + ' of ' + todo.length + ')...');
+        await A.api('POST', '/api/admin/shows/' + num + '/breaks/' + bn + '/file', f);
       }
-      if (rows.length) { var br = await A.sb.from('breaks').upsert(rows); if (br.error) throw br.error; }
-      var tr = await A.sb.from('shows').update({ total_seconds: Math.round(total * 100) / 100 }).eq('number', num);
-      if (tr.error) throw tr.error;
-
+      var result = publish ? await A.api('POST', '/api/admin/shows/' + num + '/publish', {}) : null;
       await reload();
       var saved = shows.filter(function (s) { return s.number === num; })[0];
       if (saved) open(saved);
-      if (status === 'published') { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); notify(saved); }
-      else say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
+      if (!publish) say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
+      else if (result.emailed) say('ok', 'Show ' + num + ' is published and ' + result.emailed + (result.emailed === 1 ? ' station was' : ' stations were') + ' emailed.');
+      else { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); if (!result.mail_enabled) notify(saved); }
     } catch (e) {
       say('err', A.err(e));
     }
     $('save-draft').disabled = $('publish').disabled = false;
   }
 
-  // One-press email to every approved station that asked for new-show emails.
+  // Fallback while automatic email is not turned on: one press opens a ready-to-send email.
   function notify(s) {
     if (!s) return;
     var to = stations.filter(function (x) { return x.approved && x.auto_delivery && !x.is_admin; }).map(function (x) { return x.delivery_email || x.email; });
@@ -298,8 +276,8 @@ img{max-width:100%}
     $('notify').classList.remove('p-hide');
   }
 
-  $('save-draft').addEventListener('click', function () { save('draft'); });
-  $('publish').addEventListener('click', function () { save('published'); });
+  $('save-draft').addEventListener('click', function () { save(false); });
+  $('publish').addEventListener('click', function () { save(true); });
   $('new-show').addEventListener('click', function () { blank(); say('info', ''); });
 
   start();

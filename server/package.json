@@ -1,0 +1,21 @@
+{
+  "name": "altered-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Station accounts, show files and delivery for alteredradio.com",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "DATA_BACKEND=memory FILES_BACKEND=local SESSION_SECRET=dev-secret-dev-secret-dev-secret-1 ADMIN_SETUP_KEY=dev-setup-key ALLOWED_ORIGINS=* node src/index.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@google-cloud/firestore": "^7.11.0",
+    "@google-cloud/storage": "^7.15.0",
+    "archiver": "^7.0.1",
+    "bcryptjs": "^2.4.3",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1"
+  }
+}

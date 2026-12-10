@@ -1,9 +1,7 @@
-// Connection details for the station portal.
-// Both values come from the Supabase project's API settings page.
-// The "anon" key is designed to be public; access is enforced by the
-// rules in portal-setup/setup.sql, not by keeping this key secret.
+// Address of the Altered portal service on Google Cloud (Cloud Run).
+// Leave empty until the service is deployed; the station pages then show a
+// "being set up" notice and the home page keeps its built-in text.
+// Example: "https://altered-portal-123456789.us-east1.run.app"
 window.ALTERED_CONFIG = {
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: "",
-  FIRST_SHOW_NUMBER: 101
+  API_BASE: ""
 };

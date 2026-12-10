@@ -57,6 +57,14 @@ img{max-width:100%}
 <button class="p-btn navy wide" type="submit">Save Password</button>
 <p id="newpass-msg" class="p-msg" role="status"></p>
 </form>
+<form id="setup-form" class="p-hide" style="display:flex;flex-direction:column;gap:14px">
+<p class="p-muted">One-time setup for the show team login. You need the setup key from whoever deployed the service.</p>
+<div class="p-field"><label for="s-email">Your email</label><input class="p-input" id="s-email" type="email" autocomplete="username" required></div>
+<div class="p-field"><label for="s-pass">Choose a password (8 characters or more)</label><input class="p-input" id="s-pass" type="password" autocomplete="new-password" minlength="8" required></div>
+<div class="p-field"><label for="s-key">Setup key</label><input class="p-input" id="s-key" type="text" autocomplete="off" required></div>
+<button class="p-btn navy wide" type="submit">Create Show Team Login</button>
+<p id="setup-msg" class="p-msg" role="status"></p>
+</form>
 </section>
 
 <section class="p-card" style="flex:1 1 420px;min-width:0" aria-labelledby="h-req">
@@ -90,7 +98,6 @@ img{max-width:100%}
 </div>
 </footer>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="assets/portal-config.js"></script>
 <script src="assets/portal.js"></script>
 <script>
@@ -101,61 +108,62 @@ img{max-width:100%}
     Array.prototype.forEach.call(document.querySelectorAll('main input, main select, main button'), function (n) { n.disabled = true; });
     return;
   }
-  var here = location.origin + location.pathname;
+  var reset = (location.hash.match(/^#reset=(.+)$/) || [])[1];
+  var setup = location.hash === '#setup';
 
-  // Arriving from a password-reset email.
-  A.sb.auth.onAuthStateChange(function (event) {
-    if (event === 'PASSWORD_RECOVERY') {
-      $('login-form').classList.add('p-hide');
-      $('newpass-form').classList.remove('p-hide');
-    }
-  });
-  var recovering = /type=recovery/.test(location.hash);
-  if (!recovering) A.me().then(function (me) { if (me) location.href = 'portal.html'; });
+  if (reset) {
+    $('login-form').classList.add('p-hide');
+    $('newpass-form').classList.remove('p-hide');
+  } else if (setup) {
+    $('login-form').classList.add('p-hide');
+    $('setup-form').classList.remove('p-hide');
+    $('h-login').textContent = 'Show team setup';
+  } else {
+    A.me().then(function (me) { if (me) location.href = me.is_admin ? 'upload.html' : 'portal.html'; });
+  }
+
+  function enter(d) { A.setToken(d.token); location.href = d.station.is_admin ? 'upload.html' : 'portal.html'; }
 
   $('login-form').addEventListener('submit', async function (e) {
     e.preventDefault();
     A.msg($('login-msg'), 'info', 'Logging in...');
-    var r = await A.sb.auth.signInWithPassword({ email: $('l-email').value.trim(), password: $('l-pass').value });
-    if (r.error) return A.msg($('login-msg'), 'err', A.err(r.error));
-    location.href = 'portal.html';
+    try { enter(await A.api('POST', '/api/login', { email: $('l-email').value.trim(), password: $('l-pass').value })); }
+    catch (x) { A.msg($('login-msg'), 'err', A.err(x)); }
   });
 
   $('forgot').addEventListener('click', async function () {
     var email = $('l-email').value.trim();
     if (!email) return A.msg($('login-msg'), 'err', 'Type your email in the box above first, then press this again.');
-    var r = await A.sb.auth.resetPasswordForEmail(email, { redirectTo: here });
-    if (r.error) return A.msg($('login-msg'), 'err', A.err(r.error));
-    A.msg($('login-msg'), 'ok', 'Check your email for a link to set a new password.');
+    try {
+      await A.api('POST', '/api/password/forgot', { email: email });
+      A.msg($('login-msg'), 'ok', 'If that email has a login, a reset link is on its way.');
+    } catch (x) { A.msg($('login-msg'), 'err', A.err(x)); }
   });
 
   $('newpass-form').addEventListener('submit', async function (e) {
     e.preventDefault();
-    var r = await A.sb.auth.updateUser({ password: $('n-pass').value });
-    if (r.error) return A.msg($('newpass-msg'), 'err', A.err(r.error));
-    location.href = 'portal.html';
+    try { enter(await A.api('POST', '/api/password/reset', { token: reset, password: $('n-pass').value })); }
+    catch (x) { A.msg($('newpass-msg'), 'err', A.err(x)); }
+  });
+
+  $('setup-form').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    try { enter(await A.api('POST', '/api/admin/bootstrap', { email: $('s-email').value.trim(), password: $('s-pass').value, key: $('s-key').value.trim() })); }
+    catch (x) { A.msg($('setup-msg'), 'err', A.err(x)); }
   });
 
   $('request-form').addEventListener('submit', async function (e) {
     e.preventDefault();
     A.msg($('request-msg'), 'info', 'Sending your request...');
-    var r = await A.sb.auth.signUp({
-      email: $('r-email').value.trim(),
-      password: $('r-pass').value,
-      options: {
-        emailRedirectTo: here,
-        data: {
-          call_letters: $('r-call').value.trim().toUpperCase(),
-          market: $('r-market').value.trim(),
-          format: $('r-format').value,
-          contact_name: $('r-name').value.trim(),
-          auto_delivery: $('r-auto').checked
-        }
-      }
-    });
-    if (r.error) return A.msg($('request-msg'), 'err', A.err(r.error));
-    $('request-form').reset();
-    A.msg($('request-msg'), 'ok', 'Request received. Confirm your email with the link we just sent, and we will turn on your login once your market is confirmed.');
+    try {
+      await A.api('POST', '/api/register', {
+        email: $('r-email').value.trim(), password: $('r-pass').value,
+        call_letters: $('r-call').value.trim(), market: $('r-market').value.trim(), format: $('r-format').value,
+        contact_name: $('r-name').value.trim(), auto_delivery: $('r-auto').checked
+      });
+      $('request-form').reset();
+      A.msg($('request-msg'), 'ok', 'Request received. We will email you as soon as your market is confirmed and your login is on.');
+    } catch (x) { A.msg($('request-msg'), 'err', A.err(x)); }
   });
 })();
 </script>

@@ -1,12 +1,34 @@
 // Shared helpers for the Altered station pages.
 (function () {
   var C = window.ALTERED_CONFIG || {};
-  var A = (window.Altered = {
-    configured: !!(C.SUPABASE_URL && C.SUPABASE_ANON_KEY && window.supabase),
-    first: parseInt(C.FIRST_SHOW_NUMBER, 10) || 101,
-    sb: null
-  });
-  if (A.configured) A.sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+  var BASE = String(C.API_BASE || '').replace(/\/$/, '');
+  var KEY = 'altered_token';
+  var A = (window.Altered = { configured: !!BASE, base: BASE });
+
+  // The login token lives in this browser only.
+  A.token = function () { try { return localStorage.getItem(KEY) || ''; } catch (e) { return A._t || ''; } };
+  A.setToken = function (t) { A._t = t || ''; try { t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY); } catch (e) {} };
+
+  // Call the portal service. Returns the JSON answer, or throws an Error with a plain message.
+  A.api = async function (method, path, body) {
+    var opt = { method: method, headers: {} };
+    if (A.token()) opt.headers.Authorization = 'Bearer ' + A.token();
+    if (body instanceof FormData) opt.body = body;
+    else if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    var r;
+    try { r = await fetch(BASE + path, opt); }
+    catch (e) { throw new Error('Could not reach the server. Check your connection and try again.'); }
+    var data = null;
+    try { data = await r.json(); } catch (e) {}
+    if (!r.ok) { var err = new Error((data && data.error) || 'Something went wrong. Please try again.'); err.status = r.status; throw err; }
+    return data;
+  };
+
+  // Start a browser download of a protected file.
+  A.download = async function (path) {
+    var d = await A.api('POST', '/api/download-token');
+    location.href = BASE + path + '?t=' + encodeURIComponent(d.t);
+  };
 
   A.$ = function (id) { return document.getElementById(id); };
 
@@ -31,7 +53,6 @@
 
   A.pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
   A.fileName = function (num, n) { return 'ALT' + num + '-' + A.pad2(n) + '.mp3'; };
-  A.folder = function (num, airDate) { return num + '_' + airDate; };
 
   // 198.99 -> "3:18.99"
   A.len = function (sec) {
@@ -58,29 +79,14 @@
     return d.getFullYear() + '-' + A.pad2(d.getMonth() + 1) + '-' + A.pad2(d.getDate());
   };
 
-  // The show that is on the air now: newest published show whose air date has arrived.
-  A.onAir = function (shows) {
-    var t = A.today(), best = null;
-    shows.forEach(function (s) {
-      if (s.status === 'published' && s.air_date && s.air_date <= t && (!best || s.air_date > best.air_date)) best = s;
-    });
-    return best;
-  };
-
-  // Signed-in user plus their station row, or null.
+  // Signed-in station, or null.
   A.me = async function () {
-    if (!A.configured) return null;
-    var r = await A.sb.auth.getSession();
-    var session = r.data && r.data.session;
-    if (!session) return null;
-    var q = await A.sb.from('stations').select('*').eq('id', session.user.id).maybeSingle();
-    return { user: session.user, station: q.data || null };
+    if (!A.configured || !A.token()) return null;
+    try { return (await A.api('GET', '/api/me')).station; }
+    catch (e) { if (e.status === 401) A.setToken(''); return null; }
   };
 
-  A.signOut = async function () {
-    if (A.configured) await A.sb.auth.signOut();
-    location.href = 'affiliates.html';
-  };
+  A.signOut = function () { A.setToken(''); location.href = 'affiliates.html'; };
 
   A.err = function (e) {
     return (e && (e.message || e.error_description)) || 'Something went wrong. Please try again.';
