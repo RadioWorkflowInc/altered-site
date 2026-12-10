@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Upload a Show | Altered with Fletcher Ford</title>
+<meta name="description" content="Altered station portal.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap">
+<style>
+html{scroll-behavior:smooth}
+body{margin:0;background:#02416F}
+a{color:#9FD3FF}a:hover{color:#FFFFFF}
+input,select,button,textarea{font-family:inherit}
+img{max-width:100%}
+</style>
+<link rel="stylesheet" href="assets/portal.css">
+</head>
+<body>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #FFFFFF; background: #02416F; font-size: 16px; line-height: 1.6">
+<header style="background: #02416F; border-bottom: 1px solid #2F6A99">
+<div style="max-width: 1240px; margin: 0 auto; padding: 10px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 26px">
+<a href="index.html" style="display: flex; flex-direction: column; line-height: 1; padding: 8px 0; text-decoration: none; color: #FFFFFF"><span style="font-weight: 900; font-size: 30px; letter-spacing: -0.04em">Altered</span><span style="font-weight: 700; font-size: 11px; margin-top: 4px">with Fletcher Ford</span></a>
+<nav aria-label="Main" style="display: flex; flex-wrap: wrap; gap: 4px 24px; margin-left: auto; font-size: 14px; font-weight: 600">
+<a href="index.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Home</a>
+<a href="listen.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="brents-picks.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Brent&#39;s Picks</a>
+<a href="playlist.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Favorite Tunes</a>
+<a href="stations.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">For Stations</a>
+<a href="team.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Team</a>
+</nav>
+<a href="stations.html" style="background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; font-size: 14px; padding: 13px 22px; border-radius: 12px">Carry the Show</a>
+</div>
+</header>
+<main class="p-wrap">
+<div style="display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between">
+<div style="display:flex;flex-direction:column;gap:10px">
+<p class="p-kicker">Fletcher only · admin</p>
+<h1 class="p-h1">Upload a show</h1>
+<p class="p-lead">Add the eight voice tracks and publish. Load shows as many weeks ahead as you like: each one gets its own show number, and the website switches to it on its air date.</p>
+</div>
+<p class="p-muted" id="who" style="margin:0"></p>
+</div>
+<p id="gate" class="p-msg info" role="status">Checking your login...</p>
+
+<div id="app" class="p-hide p-cols">
+<form id="form" class="p-card light p-main" novalidate>
+<div class="p-row">
+<div class="p-field" style="flex:0 1 130px"><label for="f-num">Show number</label><input class="p-input" id="f-num" type="text" readonly></div>
+<div class="p-field" style="flex:999 1 260px"><label for="f-title">Show title</label><input class="p-input" id="f-title" type="text"></div>
+<div class="p-field" style="flex:1 1 170px"><label for="f-date">Air date</label><input class="p-input" id="f-date" type="date"></div>
+</div>
+<p class="p-muted p-small" id="f-hint"></p>
+<div class="p-field"><label for="f-sum">Summary (shown on the home page and in the portal)</label><textarea class="p-input" id="f-sum" rows="3"></textarea></div>
+<h2 style="margin-top:6px">Voice tracks</h2>
+<p class="p-muted p-small">Lengths are read from the files. Files are renamed with the show number for you.</p>
+<ol class="p-list"><li><span style="font-weight:800;width:76px">Break 01</span><span class="p-grow"><label class="p-sr" for="b-t1">Title for break 01</label><input class="p-input" id="b-t1" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s1">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f1" data-n="1" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 02</span><span class="p-grow"><label class="p-sr" for="b-t2">Title for break 02</label><input class="p-input" id="b-t2" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s2">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f2" data-n="2" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 03</span><span class="p-grow"><label class="p-sr" for="b-t3">Title for break 03</label><input class="p-input" id="b-t3" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s3">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f3" data-n="3" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 04</span><span class="p-grow"><label class="p-sr" for="b-t4">Title for break 04</label><input class="p-input" id="b-t4" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s4">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f4" data-n="4" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 05</span><span class="p-grow"><label class="p-sr" for="b-t5">Title for break 05</label><input class="p-input" id="b-t5" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s5">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f5" data-n="5" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 06</span><span class="p-grow"><label class="p-sr" for="b-t6">Title for break 06</label><input class="p-input" id="b-t6" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s6">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f6" data-n="6" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 07</span><span class="p-grow"><label class="p-sr" for="b-t7">Title for break 07</label><input class="p-input" id="b-t7" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s7">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f7" data-n="7" type="file" accept="audio/mpeg,.mp3"></label></li><li><span style="font-weight:800;width:76px">Break 08</span><span class="p-grow"><label class="p-sr" for="b-t8">Title for break 08</label><input class="p-input" id="b-t8" type="text" style="height:44px" placeholder="Break title"><span class="p-file" id="b-s8">No file yet</span></span><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Choose MP3<input class="p-sr" id="b-f8" data-n="8" type="file" accept="audio/mpeg,.mp3"></label></li></ol>
+<p><label class="p-btn ghost small" style="border-style:dashed;cursor:pointer">Or choose all eight files at once<input class="p-sr" id="b-all" type="file" accept="audio/mpeg,.mp3" multiple></label></p>
+<p id="f-msg" class="p-msg" role="status"></p>
+<div class="p-row">
+<button class="p-btn ghost" type="button" id="save-draft">Save Draft</button>
+<button class="p-btn navy" type="button" id="publish">Publish to Affiliates</button>
+<button class="p-btn ghost" type="button" id="new-show">Start a New Show</button>
+</div>
+<p id="notify" class="p-hide"><a class="p-btn navy" id="notify-link" href="#">Email Stations About This Show</a></p>
+</form>
+
+<aside class="p-side">
+<section class="p-card"><h2>Shows in the pipeline</h2><p class="p-muted p-small">Press a show to open it and change it.</p><ol class="p-list" id="pipe"></ol></section>
+<section class="p-card"><h2>Stations</h2><p class="p-muted p-small">New requests wait here until you approve them.</p><ul class="p-list" id="stations"></ul><p id="s-msg" class="p-msg" role="status"></p></section>
+<section class="p-card"><h2>Updates on its own when you publish</h2><p class="p-muted p-small"><b>Station portal:</b> the show, its files and the download-all.</p><p class="p-muted p-small"><b>Home page:</b> title, summary, air date and break list, starting on the air date.</p><p class="p-muted p-small"><b>Listen page:</b> new episodes come in from your Podbean feed.</p></section>
+</aside>
+</div>
+</main>
+<footer style="background: #012A49">
+<div style="max-width: 1240px; margin: 0 auto; padding: 56px 24px 36px; display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between">
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 900; font-size: 48px; line-height: 0.9; letter-spacing: -0.045em">Altered</span><span style="font-weight: 800">with Fletcher Ford</span><span style="font-size: 14px; color: #D5E6F6">Music. Faith. Perspective.</span><span style="font-size: 14px; color: #FFFFFF; font-weight: 600">info@alteredradio.com · 815-264-2289</span></div>
+<nav aria-label="Footer" style="display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 600">
+<a href="listen.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="stations.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">For Stations</a>
+</nav>
+<span style="font-size: 13px; color: #BBD6F0">© 2026 Altered with Fletcher Ford · alteredradio.com</span>
+</div>
+</footer>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/portal-config.js"></script>
+<script src="assets/portal.js"></script>
+<script>
+(function () {
+  var A = window.Altered, $ = A.$, el = A.el;
+  var shows = [], stations = [], editing = null;   // editing = show row being changed, or null for a new one
+  var picked = {};                                 // n -> {file, seconds}
+
+  function gate(kind, text) { A.msg($('gate'), kind, text); }
+  function say(kind, text) { A.msg($('f-msg'), kind, text); }
+
+  async function start() {
+    if (!A.configured) return gate('info', 'The upload page is being set up. It turns on once the site is connected to its accounts-and-files service.');
+    var me = await A.me();
+    if (!me) { location.href = 'affiliates.html'; return; }
+    var who = $('who');
+    who.textContent = 'Signed in as ' + me.user.email + ' · ';
+    who.appendChild(el('button', { class: 'p-link', type: 'button', text: 'Log out', onclick: A.signOut }));
+    who.appendChild(document.createTextNode(' · '));
+    who.appendChild(el('a', { href: 'portal.html', text: 'Station view' }));
+    if (!me.station || !me.station.is_admin) return gate('err', 'This page is for the show team only.');
+    $('gate').textContent = '';
+    $('app').classList.remove('p-hide');
+    await reload();
+    blank();
+  }
+
+  async function reload() {
+    var q = await A.sb.from('shows').select('*, breaks(*)').order('number', { ascending: true });
+    if (q.error) return say('err', A.err(q.error));
+    shows = q.data || [];
+    shows.forEach(function (s) { (s.breaks || []).sort(function (a, b) { return a.n - b.n; }); });
+    var st = await A.sb.from('stations').select('*').order('created_at', { ascending: true });
+    stations = st.data || [];
+    renderPipe(); renderStations();
+  }
+
+  function nextNumber() {
+    var max = 0;
+    shows.forEach(function (s) { if (s.number > max) max = s.number; });
+    return max ? max + 1 : A.first;
+  }
+
+  function currentNumber() { return editing ? editing.number : nextNumber(); }
+
+  function hint() {
+    var n = currentNumber();
+    $('f-hint').textContent = (editing ? 'Changing show ' + n + '. ' : 'The show number is assigned for you: the next free one. ') +
+      'Files go out named ' + A.fileName(n, 1) + ' to ' + A.fileName(n, 8) + '.';
+  }
+
+  function blank() {
+    editing = null; picked = {};
+    $('f-num').value = nextNumber();
+    $('f-title').value = ''; $('f-date').value = ''; $('f-sum').value = '';
+    for (var n = 1; n <= 8; n++) { $('b-t' + n).value = ''; $('b-f' + n).value = ''; $('b-s' + n).textContent = 'No file yet'; }
+    $('notify').classList.add('p-hide');
+    hint(); renderPipe();
+  }
+
+  function open(s) {
+    editing = s; picked = {};
+    $('f-num').value = s.number;
+    $('f-title').value = s.title || ''; $('f-date').value = s.air_date || ''; $('f-sum').value = s.summary || '';
+    for (var n = 1; n <= 8; n++) {
+      var b = (s.breaks || []).filter(function (x) { return x.n === n; })[0];
+      $('b-t' + n).value = b ? b.title : '';
+      $('b-f' + n).value = '';
+      $('b-s' + n).textContent = b && b.file_path ? 'Uploaded · ' + A.len(b.seconds) : 'No file yet';
+    }
+    $('notify').classList.add('p-hide');
+    say('info', '');
+    hint(); renderPipe();
+    $('form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function renderPipe() {
+    var pipe = $('pipe'); pipe.textContent = '';
+    var air = A.onAir(shows);
+    var list = shows.slice().sort(function (a, b) { return a.number - b.number; });
+    if (!list.length) pipe.appendChild(el('li', {}, [el('span', { class: 'p-muted p-small', text: 'No shows yet. Your first upload will be show ' + A.first + '.' })]));
+    list.forEach(function (s) {
+      var tag = s.status === 'draft' ? 'Draft' : (s === air ? 'On air' : (air && s.air_date < air.air_date ? 'Aired' : 'Published'));
+      pipe.appendChild(el('li', {}, [
+        el('button', { class: 'p-link', type: 'button', text: String(s.number), style: 'color:#9FD3FF;width:44px;text-align:left', onclick: function () { open(s); } }),
+        el('span', { class: 'p-grow p-small p-muted', text: (s.air_date ? 'Airs ' + A.dateShort(s.air_date) : 'No date') + (s.title ? ' · ' + s.title : '') }),
+        el('span', { class: 'p-tag' + (editing === s ? ' hot' : ''), text: editing === s ? 'Open' : tag })
+      ]));
+    });
+    if (!editing) pipe.appendChild(el('li', {}, [
+      el('span', { style: 'color:#9FD3FF;font-weight:800;width:44px', text: String(nextNumber()) }),
+      el('span', { class: 'p-grow p-small p-muted', text: 'New show' }),
+      el('span', { class: 'p-tag hot', text: 'This upload' })
+    ]));
+  }
+
+  function renderStations() {
+    var box = $('stations'); box.textContent = '';
+    var list = stations.filter(function (s) { return !s.is_admin; });
+    if (!list.length) box.appendChild(el('li', {}, [el('span', { class: 'p-muted p-small', text: 'No station requests yet.' })]));
+    list.forEach(function (s) {
+      var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : 'Approve' });
+      btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        var r = await A.sb.from('stations').update({ approved: !s.approved }).eq('id', s.id);
+        if (r.error) { btn.disabled = false; return A.msg($('s-msg'), 'err', A.err(r.error)); }
+        await reload();
+      });
+      box.appendChild(el('li', {}, [
+        el('span', { class: 'p-grow' }, [
+          el('b', { text: (s.call_letters || 'Station') + (s.market ? ' · ' + s.market : '') }),
+          el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') })
+        ]),
+        btn
+      ]));
+    });
+  }
+
+  // Read an MP3's length in the browser.
+  function seconds(file) {
+    return new Promise(function (resolve) {
+      var a = new Audio(), url = URL.createObjectURL(file);
+      a.preload = 'metadata';
+      a.onloadedmetadata = function () { URL.revokeObjectURL(url); resolve(isFinite(a.duration) ? Math.round(a.duration * 100) / 100 : 0); };
+      a.onerror = function () { URL.revokeObjectURL(url); resolve(0); };
+      a.src = url;
+    });
+  }
+
+  async function pick(n, file) {
+    if (!file) return;
+    var sec = await seconds(file);
+    picked[n] = { file: file, seconds: sec };
+    $('b-s' + n).textContent = file.name + ' · ' + (sec ? A.len(sec) : 'length unknown') + ' · will be saved as ' + A.fileName(currentNumber(), n);
+    if (!$('b-t' + n).value) $('b-t' + n).value = file.name.replace(/\.mp3$/i, '').replace(/^[\s\d._-]+/, '').replace(/[_-]+/g, ' ').trim();
+  }
+
+  for (var i = 1; i <= 8; i++) $('b-f' + i).addEventListener('change', function (e) { pick(+e.target.getAttribute('data-n'), e.target.files[0]); });
+
+  $('b-all').addEventListener('change', async function (e) {
+    var files = Array.prototype.slice.call(e.target.files).sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true }); });
+    if (files.length !== 8) say('info', 'You chose ' + files.length + ' files. They were put in name order starting at break 01; check each row.');
+    for (var k = 0; k < Math.min(8, files.length); k++) await pick(k + 1, files[k]);
+    e.target.value = '';
+  });
+
+  async function save(status) {
+    var num = currentNumber(), title = $('f-title').value.trim(), date = $('f-date').value, summary = $('f-sum').value.trim();
+    var existing = {};
+    ((editing && editing.breaks) || []).forEach(function (b) { existing[b.n] = b; });
+    if (!date) return say('err', 'Pick the air date first. It is part of the folder name for the files.');
+    if (editing && editing.air_date && editing.air_date !== date) {
+      for (var c = 1; c <= 8; c++) if (existing[c] && existing[c].file_path && !picked[c])
+        return say('err', 'This show already has files saved under ' + A.dateLong(editing.air_date) + '. To move it to a new air date, choose the eight files again so they are saved under the new date.');
+    }
+    if (status === 'published') {
+      if (!title) return say('err', 'Give the show a title before publishing.');
+      for (var m = 1; m <= 8; m++) if (!picked[m] && !(existing[m] && existing[m].file_path)) return say('err', 'Break ' + A.pad2(m) + ' has no file yet. All eight are needed to publish.');
+    }
+    var dupe = shows.filter(function (s) { return s.number !== num && s.air_date === date; })[0];
+    if (dupe && !window.confirm('Show ' + dupe.number + ' already has that air date. Save this one with the same date anyway?')) return;
+
+    if (status === 'draft' && editing && editing.status === 'published' && !window.confirm('Show ' + num + ' is already published. Saving it as a draft hides it from stations until you publish again. Continue?')) return;
+
+    $('save-draft').disabled = $('publish').disabled = true;
+    try {
+      var row = { number: num, title: title, air_date: date, summary: summary, status: status };
+      if (status === 'published' && !(editing && editing.published_at)) row.published_at = new Date().toISOString();
+      var r = await A.sb.from('shows').upsert(row);
+      if (r.error) throw r.error;
+
+      var total = 0, rows = [];
+      for (var n = 1; n <= 8; n++) {
+        var b = existing[n] || {}, t = $('b-t' + n).value.trim(), path = b.file_path || null, sec = Number(b.seconds) || 0;
+        if (picked[n]) {
+          path = A.folder(num, date) + '/' + A.fileName(num, n);
+          say('info', 'Uploading ' + A.fileName(num, n) + ' (' + n + ' of 8)...');
+          var up = await A.sb.storage.from('shows').upload(path, picked[n].file, { upsert: true, contentType: 'audio/mpeg' });
+          if (up.error) throw up.error;
+          sec = picked[n].seconds;
+        }
+        if (path || t) rows.push({ show_number: num, n: n, title: t || 'Break ' + A.pad2(n), seconds: sec, file_path: path });
+        total += sec;
+      }
+      if (rows.length) { var br = await A.sb.from('breaks').upsert(rows); if (br.error) throw br.error; }
+      var tr = await A.sb.from('shows').update({ total_seconds: Math.round(total * 100) / 100 }).eq('number', num);
+      if (tr.error) throw tr.error;
+
+      await reload();
+      var saved = shows.filter(function (s) { return s.number === num; })[0];
+      if (saved) open(saved);
+      if (status === 'published') { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); notify(saved); }
+      else say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
+    } catch (e) {
+      say('err', A.err(e));
+    }
+    $('save-draft').disabled = $('publish').disabled = false;
+  }
+
+  // One-press email to every approved station that asked for new-show emails.
+  function notify(s) {
+    if (!s) return;
+    var to = stations.filter(function (x) { return x.approved && x.auto_delivery && !x.is_admin; }).map(function (x) { return x.delivery_email || x.email; });
+    if (!to.length) return;
+    var subject = 'Altered Show ' + s.number + ' is ready (airs ' + A.dateShort(s.air_date) + ')';
+    var body = 'Altered Show ' + s.number + ', "' + s.title + '", is posted and ready to download.\n\n' +
+      'Airs: ' + A.dateLong(s.air_date) + '\nFiles: ' + A.fileName(s.number, 1) + ' to ' + A.fileName(s.number, 8) + '\n\n' +
+      'Log in and download: ' + location.origin + '/affiliates.html\n\nFletcher Ford\nAltered with Fletcher Ford';
+    $('notify-link').href = 'mailto:info@alteredradio.com?bcc=' + encodeURIComponent(to.join(',')) + '&subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+    $('notify-link').textContent = 'Email ' + to.length + (to.length === 1 ? ' Station' : ' Stations') + ' About Show ' + s.number;
+    $('notify').classList.remove('p-hide');
+  }
+
+  $('save-draft').addEventListener('click', function () { save('draft'); });
+  $('publish').addEventListener('click', function () { save('published'); });
+  $('new-show').addEventListener('click', function () { blank(); say('info', ''); });
+
+  start();
+})();
+</script>
+</body>
+</html>

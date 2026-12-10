@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Station Login | Altered with Fletcher Ford</title>
+<meta name="description" content="Station login for Altered affiliates.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap">
+<style>
+html{scroll-behavior:smooth}
+body{margin:0;background:#02416F}
+a{color:#9FD3FF}a:hover{color:#FFFFFF}
+input,select,button,textarea{font-family:inherit}
+img{max-width:100%}
+</style>
+<link rel="stylesheet" href="assets/portal.css">
+</head>
+<body>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #FFFFFF; background: #02416F; font-size: 16px; line-height: 1.6">
+<header style="background: #02416F; border-bottom: 1px solid #2F6A99">
+<div style="max-width: 1240px; margin: 0 auto; padding: 10px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 26px">
+<a href="index.html" style="display: flex; flex-direction: column; line-height: 1; padding: 8px 0; text-decoration: none; color: #FFFFFF"><span style="font-weight: 900; font-size: 30px; letter-spacing: -0.04em">Altered</span><span style="font-weight: 700; font-size: 11px; margin-top: 4px">with Fletcher Ford</span></a>
+<nav aria-label="Main" style="display: flex; flex-wrap: wrap; gap: 4px 24px; margin-left: auto; font-size: 14px; font-weight: 600">
+<a href="index.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Home</a>
+<a href="listen.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="brents-picks.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Brent&#39;s Picks</a>
+<a href="playlist.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Favorite Tunes</a>
+<a href="stations.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">For Stations</a>
+<a href="team.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Team</a>
+</nav>
+<a href="stations.html" style="background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; font-size: 14px; padding: 13px 22px; border-radius: 12px">Carry the Show</a>
+</div>
+</header>
+<main class="p-wrap">
+<div style="display:flex;flex-direction:column;gap:10px">
+<p class="p-kicker">Affiliates</p>
+<h1 class="p-h1">Station login</h1>
+<p class="p-lead">Log in for each show's voice tracks, numbered so you can load weeks ahead.</p>
+</div>
+<p id="setup-note" class="p-msg info p-hide">Station login is being set up and will open here soon. To carry the show now, use the form on the For Stations page.</p>
+<div class="p-cols">
+
+<section class="p-card light" style="flex:1 1 380px;min-width:0" aria-labelledby="h-login">
+<h2 id="h-login">Log in</h2>
+<form id="login-form" style="display:flex;flex-direction:column;gap:14px">
+<div class="p-field"><label for="l-email">Email</label><input class="p-input" id="l-email" type="email" autocomplete="username" required></div>
+<div class="p-field"><label for="l-pass">Password</label><input class="p-input" id="l-pass" type="password" autocomplete="current-password" required></div>
+<button class="p-btn navy wide" type="submit">Log In</button>
+<p id="login-msg" class="p-msg" role="status"></p>
+<p class="p-small"><button class="p-link" type="button" id="forgot" style="color:#02416F">Forgot your password?</button></p>
+</form>
+<form id="newpass-form" class="p-hide" style="display:flex;flex-direction:column;gap:14px">
+<p class="p-muted">Choose a new password for your station login.</p>
+<div class="p-field"><label for="n-pass">New password</label><input class="p-input" id="n-pass" type="password" autocomplete="new-password" minlength="8" required></div>
+<button class="p-btn navy wide" type="submit">Save Password</button>
+<p id="newpass-msg" class="p-msg" role="status"></p>
+</form>
+</section>
+
+<section class="p-card" style="flex:1 1 420px;min-width:0" aria-labelledby="h-req">
+<h2 id="h-req">New station? Request access</h2>
+<p class="p-muted">We confirm your market is open, then turn on your login.</p>
+<form id="request-form" style="display:flex;flex-direction:column;gap:14px">
+<div class="p-row">
+<div class="p-field" style="flex:1 1 160px"><label for="r-call">Call letters</label><input class="p-input" id="r-call" type="text" required></div>
+<div class="p-field" style="flex:1 1 160px"><label for="r-market">Market</label><input class="p-input" id="r-market" type="text" required></div>
+</div>
+<div class="p-field"><label for="r-format">Format</label><select class="p-input" id="r-format"><option>CCM</option><option>Alternative</option><option>AC</option><option>Country</option><option>Rock</option><option>Classic Hits</option><option>Talk</option><option>Other</option></select></div>
+<div class="p-field"><label for="r-name">Your name</label><input class="p-input" id="r-name" type="text" autocomplete="name" required></div>
+<div class="p-field"><label for="r-email">Email</label><input class="p-input" id="r-email" type="email" autocomplete="email" required></div>
+<div class="p-field"><label for="r-pass">Choose a password (8 characters or more)</label><input class="p-input" id="r-pass" type="password" autocomplete="new-password" minlength="8" required></div>
+<label class="p-check"><input id="r-auto" type="checkbox" checked><span>Email us as soon as each new show is posted</span></label>
+<button class="p-btn white wide" type="submit">Request Access</button>
+<p id="request-msg" class="p-msg" role="status"></p>
+</form>
+</section>
+
+</div>
+</main>
+<footer style="background: #012A49">
+<div style="max-width: 1240px; margin: 0 auto; padding: 56px 24px 36px; display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between">
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 900; font-size: 48px; line-height: 0.9; letter-spacing: -0.045em">Altered</span><span style="font-weight: 800">with Fletcher Ford</span><span style="font-size: 14px; color: #D5E6F6">Music. Faith. Perspective.</span><span style="font-size: 14px; color: #FFFFFF; font-weight: 600">info@alteredradio.com · 815-264-2289</span></div>
+<nav aria-label="Footer" style="display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 600">
+<a href="listen.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="stations.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">For Stations</a>
+</nav>
+<span style="font-size: 13px; color: #BBD6F0">© 2026 Altered with Fletcher Ford · alteredradio.com</span>
+</div>
+</footer>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="assets/portal-config.js"></script>
+<script src="assets/portal.js"></script>
+<script>
+(function () {
+  var A = window.Altered, $ = A.$;
+  if (!A.configured) {
+    $('setup-note').classList.remove('p-hide');
+    Array.prototype.forEach.call(document.querySelectorAll('main input, main select, main button'), function (n) { n.disabled = true; });
+    return;
+  }
+  var here = location.origin + location.pathname;
+
+  // Arriving from a password-reset email.
+  A.sb.auth.onAuthStateChange(function (event) {
+    if (event === 'PASSWORD_RECOVERY') {
+      $('login-form').classList.add('p-hide');
+      $('newpass-form').classList.remove('p-hide');
+    }
+  });
+  var recovering = /type=recovery/.test(location.hash);
+  if (!recovering) A.me().then(function (me) { if (me) location.href = 'portal.html'; });
+
+  $('login-form').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    A.msg($('login-msg'), 'info', 'Logging in...');
+    var r = await A.sb.auth.signInWithPassword({ email: $('l-email').value.trim(), password: $('l-pass').value });
+    if (r.error) return A.msg($('login-msg'), 'err', A.err(r.error));
+    location.href = 'portal.html';
+  });
+
+  $('forgot').addEventListener('click', async function () {
+    var email = $('l-email').value.trim();
+    if (!email) return A.msg($('login-msg'), 'err', 'Type your email in the box above first, then press this again.');
+    var r = await A.sb.auth.resetPasswordForEmail(email, { redirectTo: here });
+    if (r.error) return A.msg($('login-msg'), 'err', A.err(r.error));
+    A.msg($('login-msg'), 'ok', 'Check your email for a link to set a new password.');
+  });
+
+  $('newpass-form').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var r = await A.sb.auth.updateUser({ password: $('n-pass').value });
+    if (r.error) return A.msg($('newpass-msg'), 'err', A.err(r.error));
+    location.href = 'portal.html';
+  });
+
+  $('request-form').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    A.msg($('request-msg'), 'info', 'Sending your request...');
+    var r = await A.sb.auth.signUp({
+      email: $('r-email').value.trim(),
+      password: $('r-pass').value,
+      options: {
+        emailRedirectTo: here,
+        data: {
+          call_letters: $('r-call').value.trim().toUpperCase(),
+          market: $('r-market').value.trim(),
+          format: $('r-format').value,
+          contact_name: $('r-name').value.trim(),
+          auto_delivery: $('r-auto').checked
+        }
+      }
+    });
+    if (r.error) return A.msg($('request-msg'), 'err', A.err(r.error));
+    $('request-form').reset();
+    A.msg($('request-msg'), 'ok', 'Request received. Confirm your email with the link we just sent, and we will turn on your login once your market is confirmed.');
+  });
+})();
+</script>
+</body>
+</html>
