@@ -44,10 +44,10 @@ img{max-width:100%}
 <div style="max-width: 1240px; margin: 0 auto; padding: 72px 24px; display: flex; flex-wrap: wrap; gap: 48px">
 <div style="flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
 <p style="margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: #9FD3FF">Latest episode</p>
-<h2 style="margin: 0; font-weight: 800; font-size: clamp(2rem, 4.2vw, 3.25rem); line-height: 1.05; letter-spacing: -0.03em">When the Plan Changes</h2>
-<p style="margin: 0; font-size: 18px; color: #D5E6F6">Fletcher tells how buying a building for office space became a commitment to reopen the original Barrel House in downtown Davenport, and what faith asks of him when people look to him for answers.</p>
-<p style="margin: 0; font-weight: 700; font-size: 18px">Airs Sunday, December 6 at 9 a.m. The podcast edition posts after it airs.</p>
-<a href="https://thefletcherfordshow.podbean.com" style="align-self: flex-start; background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; padding: 15px 26px; border-radius: 14px">Open the podcast on Podbean</a>
+<h2 id="le-title" style="margin: 0; font-weight: 800; font-size: clamp(2rem, 4.2vw, 3.25rem); line-height: 1.05; letter-spacing: -0.03em">This week on Altered</h2>
+<p id="le-desc" style="margin: 0; font-size: 18px; color: #D5E6F6; white-space: pre-line">Real stories, honest faith and hard-earned perspective from Fletcher Ford. The newest episode is ready whenever you are.</p>
+<p id="le-meta" style="margin: 0; font-weight: 700; font-size: 18px">New episodes post every week. On the radio Sundays at 9 a.m.</p>
+<a id="le-link" href="https://thefletcherfordshow.podbean.com" style="align-self: flex-start; background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; padding: 15px 26px; border-radius: 14px">Open the podcast on Podbean</a>
 </div>
 <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
 <div style="background: #01335A; border: 1px solid #2F6A99; border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 10px"><h3 style="margin: 0; font-weight: 800; font-size: 20px">Subscribe</h3><div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 14px; font-weight: 700"><a href="https://podcasts.apple.com/us/podcast/altered-with-fletcher-ford/id1656336174" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/applepodcasts.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">Apple Podcasts</a><a href="https://open.spotify.com/show/0XmmBefmnvW3reKaysZPOh" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/spotify.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">Spotify</a><a href="https://www.iheart.com/podcast/53-the-fletcher-ford-show-81745806/" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/iheartradio.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">iHeart</a><a href="https://thefletcherfordshow.podbean.com" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none">Podbean</a><a href="https://feed.podbean.com/thefletcherfordshow/feed.xml" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/rss.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">RSS feed</a></div></div>
@@ -92,6 +92,15 @@ fetch(FEED).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t)
  var items=doc.querySelectorAll('item');
  document.getElementById('pc-meta').textContent=[items.length+(items.length===1?' episode':' episodes'),cat?cat.getAttribute('text'):'','Free on Podbean'].filter(Boolean).join(' · ');
  if(!items.length)return fail();
+ (function(it){try{
+  var tt=((it.querySelector('title')||{}).textContent||'').replace(/\s*\|\s*Altered with Fletcher Ford\s*$/i,'').trim(),ds=plain(tag(it,'description')||tag(it,'itunes:summary'));
+  var pd=it.querySelector('pubDate'),dt=pd?new Date(pd.textContent):null,dd=dt&&!isNaN(dt)?dt.toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):'',ln=mins(tag(it,'itunes:duration')),lk=tag(it,'link');
+  if(!tt)return;
+  document.getElementById('le-title').textContent=tt;
+  if(ds)document.getElementById('le-desc').textContent=ds;
+  document.getElementById('le-meta').textContent=[dd?'Posted '+dd:'',ln,'On the radio Sundays at 9 a.m.'].filter(Boolean).join(' \u00b7 ');
+  if(/^https:\/\//.test(lk)){var b=document.getElementById('le-link');b.href=lk;b.textContent='Listen to this episode'}
+ }catch(e){}})(items[0]);
  list.innerHTML='';
  Array.prototype.forEach.call(items,function(it){
   var enc=it.querySelector('enclosure'),im=it.getElementsByTagName('itunes:image')[0],pd=it.querySelector('pubDate'),dt=pd?new Date(pd.textContent):null;
