@@ -3,14 +3,16 @@ import { config } from './config.js';
 
 export const mailEnabled = () => !!config.resendApiKey;
 
-// `sent` collects messages in tests.
+// `outbox` collects messages in tests; set `outbox.fail = true` to make sends fail.
 export const outbox = [];
 
+// Returns true when every message went out, false when any failed, and null when
+// nothing was attempted (no recipients, or email is not turned on).
 export async function sendMail({ to, subject, text }) {
   const recipients = [].concat(to).filter(Boolean);
-  if (!recipients.length) return false;
-  if (process.env.NODE_ENV === 'test') { outbox.push({ to: recipients, subject, text }); return true; }
-  if (!mailEnabled()) { console.log(JSON.stringify({ msg: 'mail skipped (no RESEND_API_KEY)', subject, count: recipients.length })); return false; }
+  if (!recipients.length) return null;
+  if (process.env.NODE_ENV === 'test') { if (outbox.fail) return false; outbox.push({ to: recipients, subject, text }); return true; }
+  if (!mailEnabled()) { console.log(JSON.stringify({ msg: 'mail skipped (no RESEND_API_KEY)', subject, count: recipients.length })); return null; }
   let ok = true;
   // One message per recipient so stations never see each other's addresses.
   for (const rcpt of recipients) {

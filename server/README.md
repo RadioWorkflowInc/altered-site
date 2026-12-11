@@ -67,7 +67,7 @@ Health check: `GET /api/health` returns `ok`.
 
 1. Put the service URL in `assets/portal-config.js` (`API_BASE`) and merge to `main`.
 2. Read the setup key: `gcloud secrets versions access latest --secret altered-admin-setup-key --project $PROJECT`.
-3. Open `https://www.alteredradio.com/affiliates.html#setup`, enter the show team email, a password and the setup key. That creates the admin login and opens the upload page.
+3. Open `https://www.alteredradio.com/affiliates.html#setup`, enter the show team email, a password and the setup key. That creates the admin login and opens the upload page. The key works once: after an admin login exists it is refused, and it never changes an existing account. Every use is logged (`admin setup used`) and, with email on, sent to `NOTIFY_EMAIL` and the admin.
 4. Add an "Affiliate Login" link to the site menu.
 
 ## Email (optional, turns on automatic delivery notices and password reset)
@@ -89,7 +89,7 @@ gcloud run services update altered-portal --project $PROJECT --region $REGION \
 | Variable | Needed | Meaning |
 |---|---|---|
 | `SESSION_SECRET` | yes | 32+ characters. Signs login tokens. Changing it logs everyone out. |
-| `ADMIN_SETUP_KEY` | yes | Lets the show team create or reset the admin login at `affiliates.html#setup`. |
+| `ADMIN_SETUP_KEY` | yes | Lets the show team create the first admin login at `affiliates.html#setup`. Refused once an admin exists. Forgotten admin password: use "Forgot your password?". |
 | `GCS_BUCKET` | yes | Private bucket for the MP3s. |
 | `ALLOWED_ORIGINS` | yes | Sites allowed to call the API from a browser, comma separated. |
 | `SITE_URL` | yes | Address used in emails. |
@@ -101,6 +101,8 @@ gcloud run services update altered-portal --project $PROJECT --region $REGION \
 ## Notes
 
 - Each upload request is one MP3, capped at 30 MB (Cloud Run's request limit is 32 MB).
-- Login tokens are sent as an `Authorization` header, not a cookie, because the pages and this service are on different sites. Download links carry a separate five-minute token.
+- Login tokens are sent as an `Authorization` header, not a cookie, because the pages and this service are on different sites. Downloads are form posts carrying a separate five-minute token in the body, so it never appears in request logs or browser history. Deploy the service and the pages together: older pages download with `GET ?t=`, which the service no longer accepts.
+- Login, sign-up, password and setup requests are rate limited per client address. The service trusts exactly one proxy hop (`trust proxy` = 1), which is right for Cloud Run on its own. If a load balancer is ever put in front of Cloud Run, raise it to 2.
+- A station's new delivery address only gets show notices after someone at that address presses the confirmation link (`affiliates.html#delivery=...`). This needs email to be on. Addresses saved before this check existed are kept as they are.
 - Not built: pushing files to a station's own FTP server.
 - The Firestore and Cloud Storage adapters have not been run against a real project yet; the tests use the in-memory and local-folder adapters.

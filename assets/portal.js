@@ -24,10 +24,17 @@
     return data;
   };
 
-  // Start a browser download of a protected file.
+  // Start a browser download of a protected file. A form post, so the file streams straight
+  // to disk and the short-lived token travels in the body, not in the address (which would
+  // land in server logs and browser history).
   A.download = async function (path) {
     var d = await A.api('POST', '/api/download-token');
-    location.href = BASE + path + '?t=' + encodeURIComponent(d.t);
+    var f = document.createElement('form');
+    f.method = 'POST'; f.action = BASE + path; f.style.display = 'none';
+    var t = document.createElement('input');
+    t.type = 'hidden'; t.name = 't'; t.value = d.t;
+    f.appendChild(t); document.body.appendChild(f);
+    f.submit(); f.remove();
   };
 
   A.$ = function (id) { return document.getElementById(id); };

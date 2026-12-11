@@ -8,6 +8,7 @@ import { sendMail, mailEnabled } from './mail.js';
 const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
 const RESET_TTL = 60 * 60;
+const VERIFY_TTL = 3 * 24 * 3600;
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // Cloud Run caps a request at 32 MB
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -28,7 +29,7 @@ function longDate(iso) {
 function publicStation(s) {
   return {
     id: s.id, email: s.email, call_letters: s.call_letters, market: s.market, format: s.format,
-    contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: s.delivery_email || null,
+    contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: s.delivery_email || null, delivery_email_pending: s.delivery_email_pending || null,
     approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at
   };
 }
@@ -49,21 +50,36 @@ function onAir(shows) {
 }
 
 // Small in-memory limiter. Per instance, which is enough to blunt password guessing.
-function limiter(max, windowMs) {
+// One limiter per route, keyed on the caller's address only, so other spellings of
+// the same path (case, trailing slash) share one count.
+// When the table grows past maxKeys, only expired entries are dropped: live counts
+// are never reset, so flooding the table cannot wipe anyone's count.
+export function limiter(max, windowMs, { maxKeys = 5000, now: clock = Date.now } = {}) {
   const hits = new Map();
-  return (req, res, next) => {
-    const key = req.ip + '|' + req.path, now = Date.now();
+  let lastPrune = 0;
+  const prune = (now) => {
+    for (const [key, list] of hits) if (now - list[list.length - 1] >= windowMs) hits.delete(key);
+    lastPrune = now;
+  };
+  const mw = (req, res, next) => {
+    const key = String(req.ip || ''), now = clock();
     const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
-    if (list.length >= max) return res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
+    if (list.length >= max) { hits.set(key, list); return res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' }); }
     list.push(now); hits.set(key, list);
-    if (hits.size > 5000) hits.clear();
+    // Sweep at most once a second so a full table does not cost a scan on every request.
+    if (hits.size > maxKeys && now - lastPrune >= 1000) prune(now);
     next();
   };
+  mw.size = () => hits.size;
+  return mw;
 }
 
 export function createApp({ store, files }) {
   const app = express();
-  app.set('trust proxy', true);
+  // Cloud Run has exactly one proxy in front (the Google front end), which appends the
+  // real client address to X-Forwarded-For. Trust that one hop only; anything further
+  // left in the header was written by the client and is ignored.
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   // ---- CORS: only the website may call this API from a browser ----
@@ -103,9 +119,12 @@ export function createApp({ store, files }) {
   });
   const approved = (req, res, next) => (req.station.approved || req.station.is_admin) ? next() : bad(res, 403, 'Your access is waiting for approval.');
   const admin = (req, res, next) => req.station.is_admin ? next() : bad(res, 403, 'This is for the show team only.');
-  // Downloads are plain links, so they carry a short-lived token in the address instead of a header.
+  // Downloads are browser form posts (so the file streams straight to disk), which cannot set
+  // a header. They carry a short-lived token in the form body, never in the address, so it
+  // stays out of request logs and browser history.
+  const formBody = express.urlencoded({ extended: false, limit: '4kb' });
   const download = wrap(async (req, res, next) => {
-    const s = await stationFrom(String(req.query.t || ''), 'download');
+    const s = await stationFrom(String((req.body || {}).t || ''), 'download');
     if (!s || !(s.approved || s.is_admin)) return bad(res, 401, 'This download link has expired. Go back to the portal and press download again.');
     req.station = s; next();
   });
@@ -173,16 +192,34 @@ export function createApp({ store, files }) {
     res.json({ token: session({ ...s, pw_v }), station: publicStation(s) });
   }));
 
-  // First-time setup: creates (or promotes) the admin login. Guarded by ADMIN_SETUP_KEY.
+  // First-time setup: creates the admin login, once. Guarded by ADMIN_SETUP_KEY.
+  // It never touches an existing account, and stops working as soon as an admin exists,
+  // so a leaked key cannot take over a station or the show team login.
   app.post('/api/admin/bootstrap', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
     const b = req.body || {}, email = str(b.email, 254).toLowerCase(), password = String(b.password || '');
-    if (!safeEqual(b.key || '', config.adminSetupKey)) return bad(res, 403, 'That setup key is not right.');
+    const audit = (outcome) => console.warn(JSON.stringify({ msg: 'admin setup used', outcome, ip: req.ip }));
+    if (!safeEqual(b.key || '', config.adminSetupKey)) { audit('bad key'); return bad(res, 403, 'That setup key is not right.'); }
+    // The key was right: tell the show team about every use, refused or not.
+    const alert = async (outcome) => {
+      audit(outcome);
+      const admins = (await store.listStations()).filter((s) => s.is_admin).map((s) => s.email);
+      const to = [...new Set([config.notifyEmail, ...admins].filter(Boolean))];
+      await sendMail({ to, subject: 'Altered: the admin setup key was used',
+        text: `The admin setup key was used on the station portal (${outcome}) at ${new Date().toISOString()} from ${req.ip}.\n\nIf this was not you, rotate ADMIN_SETUP_KEY in Secret Manager.` });
+    };
+    if ((await store.listStations()).some((s) => s.is_admin)) {
+      await alert('refused: an admin login already exists');
+      return bad(res, 409, 'The show team login is already set up. Log in, or reset its password.');
+    }
     if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
     if (password.length < 8 || password.length > 200) return bad(res, 400, 'Choose a password of 8 characters or more.');
-    const id = stationId(email), existing = await store.getStation(id);
-    const password_hash = await hashPassword(password);
-    if (existing) await store.updateStation(id, { password_hash, pw_v: (existing.pw_v || 0) + 1, is_admin: true, approved: true });
-    else await store.createStation(id, { email, password_hash, pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString() });
+    const id = stationId(email);
+    const created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString() });
+    if (!created) {
+      await alert('refused: that email already has a station login');
+      return bad(res, 409, 'That email already has a station login. Use a different email for the show team.');
+    }
+    await alert('created the admin login');
     const s = await store.getStation(id);
     res.json({ token: session(s), station: publicStation(s) });
   }));
@@ -190,16 +227,38 @@ export function createApp({ store, files }) {
   // ---- signed-in stations ----
   app.get('/api/me', auth, (req, res) => res.json({ station: publicStation(req.station) }));
 
-  app.patch('/api/me', auth, wrap(async (req, res) => {
-    const b = req.body || {}, patch = {};
+  // A new delivery address only takes effect once someone at that address confirms it,
+  // so a station cannot point the show notices at a third party.
+  app.patch('/api/me', limiter(20, 15 * 60 * 1000), auth, wrap(async (req, res) => {
+    const b = req.body || {}, patch = {}, s = req.station;
+    let confirm_sent = false;
     if (typeof b.auto_delivery === 'boolean') patch.auto_delivery = b.auto_delivery;
     if ('delivery_email' in b) {
       const e = str(b.delivery_email, 254).toLowerCase();
       if (e && !isEmail(e)) return bad(res, 400, 'Enter a valid email address.');
-      patch.delivery_email = e || null;
+      if (!e || e === s.email) { patch.delivery_email = null; patch.delivery_email_pending = null; }
+      else if (e === s.delivery_email) patch.delivery_email_pending = null;
+      else if (e !== s.delivery_email_pending) {
+        if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
+        const t = sign({ sub: s.id, p: 'delivery', e }, VERIFY_TTL);
+        const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
+          text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
+        if (sent === null) return bad(res, 503, 'Changing the delivery email needs email to be turned on. Email info@alteredradio.com and we will change it for you.');
+        if (!sent) return bad(res, 502, 'We could not send the confirmation email. Check the address and try again.');
+        patch.delivery_email_pending = e; confirm_sent = true;
+      }
     }
-    if (Object.keys(patch).length) await store.updateStation(req.station.id, patch);
-    res.json({ station: publicStation({ ...req.station, ...patch }) });
+    if (Object.keys(patch).length) await store.updateStation(s.id, patch);
+    res.json({ station: publicStation({ ...s, ...patch }), confirm_sent });
+  }));
+
+  // The link from the confirmation email. No login needed: the signed token is the proof.
+  app.post('/api/delivery-email/confirm', limiter(20, 15 * 60 * 1000), wrap(async (req, res) => {
+    const data = verify(String((req.body || {}).token || ''), 'delivery');
+    const s = data ? await store.getStation(data.sub) : null;
+    if (!s || !data.e || s.delivery_email_pending !== data.e) return bad(res, 400, 'This confirmation link has expired or was replaced. Ask the station to save the address again.');
+    await store.updateStation(s.id, { delivery_email: data.e, delivery_email_pending: null });
+    res.json({ ok: true, call_letters: s.call_letters });
   }));
 
   app.get('/api/shows', auth, approved, wrap(async (req, res) => {
@@ -221,7 +280,7 @@ export function createApp({ store, files }) {
     return show;
   }
 
-  app.get('/api/shows/:number/breaks/:n/file', download, wrap(async (req, res) => {
+  app.post('/api/shows/:number/breaks/:n/file', formBody, download, wrap(async (req, res) => {
     const show = await visibleShow(req, res); if (!show) return;
     const n = parseInt(req.params.n, 10), b = (show.breaks || []).find((x) => x.n === n);
     if (!b || !b.has_file) return bad(res, 404, 'That file is not available.');
@@ -233,7 +292,7 @@ export function createApp({ store, files }) {
     files.read(fileKey(show.number, n)).on('error', () => res.destroy()).pipe(res);
   }));
 
-  app.get('/api/shows/:number/zip', download, wrap(async (req, res) => {
+  app.post('/api/shows/:number/zip', formBody, download, wrap(async (req, res) => {
     const show = await visibleShow(req, res); if (!show) return;
     const have = (show.breaks || []).filter((b) => b.has_file).sort((a, b) => a.n - b.n);
     if (!have.length) return bad(res, 404, 'This show has no files yet.');
@@ -267,11 +326,14 @@ export function createApp({ store, files }) {
   }));
 
   // Create or change a show's details and break titles. Files are sent separately.
+  // `create: true` means "this is a new show": it is refused if the number is taken,
+  // so a page opened before someone else saved that number cannot overwrite their show.
   app.put('/api/admin/shows/:number', auth, admin, wrap(async (req, res) => {
     const num = parseInt(req.params.number, 10), b = req.body || {};
     if (!Number.isInteger(num) || num < 1 || num > 999999) return bad(res, 400, 'Bad show number.');
     if (b.air_date && !isDate(b.air_date)) return bad(res, 400, 'Bad air date.');
     const existing = await store.getShow(num);
+    if (existing && b.create === true) return bad(res, 409, `Show ${num} was already saved, maybe from another window. Reload the page to get the next free number.`);
     const show = existing || { number: num, status: 'draft', breaks: [], created_at: new Date().toISOString() };
     show.title = str(b.title, 160); show.air_date = b.air_date || null; show.summary = str(b.summary, 1200);
     for (const row of Array.isArray(b.breaks) ? b.breaks : []) {
@@ -326,7 +388,7 @@ export function createApp({ store, files }) {
     const first = show.status !== 'published' && !show.notified_at;
     show.status = 'published';
     if (!show.published_at) show.published_at = new Date().toISOString();
-    let emailed = 0;
+    let emailed = 0, mail_failed = false;
     // Automatic delivery notice: once per show, to approved stations that asked for it.
     if (first || (req.body || {}).notify === true) {
       const to = (await store.listStations()).filter((s) => s.approved && s.auto_delivery && !s.is_admin).map((s) => s.delivery_email || s.email);
@@ -334,10 +396,11 @@ export function createApp({ store, files }) {
         const sent = await sendMail({ to, subject: `Altered Show ${num} is ready (airs ${longDate(show.air_date)})`,
           text: `Altered Show ${num}, "${show.title}", is posted and ready to download.\n\nAirs: ${longDate(show.air_date)}\nFiles: ${fileName(num, 1)} to ${fileName(num, 8)}\n\nLog in and download: ${config.siteUrl}/affiliates.html\n\nFletcher Ford\nAltered with Fletcher Ford` });
         if (sent) { emailed = to.length; show.notified_at = new Date().toISOString(); }
+        else if (sent === false) mail_failed = true; // null means email is off, which the page already handles
       }
     }
     await store.putShow(num, show);
-    res.json({ show: publicShow(show), emailed, mail_enabled: mailEnabled() });
+    res.json({ show: publicShow(show), emailed, mail_failed, mail_enabled: mailEnabled() });
   }));
 
   app.use('/api', (req, res) => bad(res, 404, 'Not found.'));

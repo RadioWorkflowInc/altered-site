@@ -110,7 +110,8 @@ img{max-width:100%}
     shows = d.shows.filter(function (s) { return s.status === 'published'; }).sort(function (a, b) { return a.air_date < b.air_date ? -1 : 1; });
     airNumber = d.on_air;
     $('d-auto').checked = !!station.auto_delivery;
-    $('d-email').value = station.delivery_email || station.email || '';
+    $('d-email').value = station.delivery_email_pending || station.delivery_email || station.email || '';
+    pending();
     $('gate').textContent = '';
     $('app').classList.remove('p-hide');
     if (!shows.length) {
@@ -181,10 +182,19 @@ img{max-width:100%}
     box.appendChild(el('p', { class: 'p-muted p-small', text: 'Run the breaks in order. Your songs fill the rest of the hour.' }));
   }
 
+  // A new address only counts once someone at that address presses the link we email it.
+  function pending() {
+    if (!station.delivery_email_pending) return A.msg($('d-msg'), '', '');
+    A.msg($('d-msg'), 'info', 'Waiting for ' + station.delivery_email_pending + ' to confirm. Until then notices go to ' + (station.delivery_email || station.email) + '.');
+  }
+
   $('d-save').addEventListener('click', async function () {
     try {
-      station = (await A.api('PATCH', '/api/me', { auto_delivery: $('d-auto').checked, delivery_email: $('d-email').value.trim() })).station;
-      A.msg($('d-msg'), 'ok', 'Saved.');
+      var d = await A.api('PATCH', '/api/me', { auto_delivery: $('d-auto').checked, delivery_email: $('d-email').value.trim() });
+      station = d.station;
+      if (d.confirm_sent) A.msg($('d-msg'), 'ok', 'Saved. We emailed ' + station.delivery_email_pending + ' a link. Notices go there once it is confirmed.');
+      else if (station.delivery_email_pending) pending();
+      else A.msg($('d-msg'), 'ok', 'Saved.');
     } catch (e) { A.msg($('d-msg'), 'err', A.err(e)); }
   });
 

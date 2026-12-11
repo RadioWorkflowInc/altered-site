@@ -109,9 +109,17 @@ img{max-width:100%}
     return;
   }
   var reset = (location.hash.match(/^#reset=(.+)$/) || [])[1];
+  var delivery = (location.hash.match(/^#delivery=(.+)$/) || [])[1];
   var setup = location.hash === '#setup';
 
-  if (reset) {
+  if (delivery) {
+    // Confirming a station's delivery address. Works without logging in.
+    history.replaceState(null, '', location.pathname);
+    A.msg($('login-msg'), 'info', 'Confirming the address...');
+    A.api('POST', '/api/delivery-email/confirm', { token: delivery })
+      .then(function (d) { A.msg($('login-msg'), 'ok', 'Confirmed. Altered show notices for ' + d.call_letters + ' will come to this address.'); })
+      .catch(function (x) { A.msg($('login-msg'), 'err', A.err(x)); });
+  } else if (reset) {
     $('login-form').classList.add('p-hide');
     $('newpass-form').classList.remove('p-hide');
   } else if (setup) {

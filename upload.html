@@ -239,7 +239,9 @@ img{max-width:100%}
       for (var n = 1; n <= 8; n++) rows.push({ n: n, title: $('b-t' + n).value.trim() || 'Break ' + A.pad2(n) });
       var body = { title: title, air_date: date || null, summary: summary, breaks: rows };
       if (!publish) body.status = 'draft';
-      await A.api('PUT', '/api/admin/shows/' + num, body);
+      if (!editing) body.create = true; // refused if another window already saved this number
+      // From here on this page owns the show, so a retry after a failed upload is an edit.
+      editing = (await A.api('PUT', '/api/admin/shows/' + num, body)).show;
       var todo = Object.keys(picked).map(Number).sort(function (a, b) { return a - b; });
       for (var k = 0; k < todo.length; k++) {
         var bn = todo[k], f = new FormData();
@@ -254,6 +256,7 @@ img{max-width:100%}
       var saved = shows.filter(function (s) { return s.number === num; })[0];
       if (saved) open(saved);
       if (!publish) say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
+      else if (result.mail_failed) { say('err', 'Show ' + num + ' is published, but the email to stations did not go out. Use the button below to send it yourself.'); notify(saved); }
       else if (result.emailed) say('ok', 'Show ' + num + ' is published and ' + result.emailed + (result.emailed === 1 ? ' station was' : ' stations were') + ' emailed.');
       else { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); if (!result.mail_enabled) notify(saved); }
     } catch (e) {

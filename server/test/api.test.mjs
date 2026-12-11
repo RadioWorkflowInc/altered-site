@@ -14,7 +14,7 @@ process.env.ADMIN_SETUP_KEY = 'test-setup-key';
 process.env.ALLOWED_ORIGINS = 'https://www.alteredradio.com';
 process.env.TIME_ZONE = 'America/Chicago';
 
-const { createApp } = await import('../src/app.js');
+const { createApp, limiter } = await import('../src/app.js');
 const { makeStore } = await import('../src/store.js');
 const { makeFiles } = await import('../src/files.js');
 const { outbox } = await import('../src/mail.js');
@@ -24,13 +24,21 @@ const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => server.close());
 
-async function call(method, url, { token, body, form } = {}) {
-  const headers = {};
+async function call(method, url, { token, body, form, headers: extra, at = base } = {}) {
+  const headers = { ...extra };
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body) headers['Content-Type'] = 'application/json';
-  const r = await fetch(base + url, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
+  const r = await fetch(at + url, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
   const type = r.headers.get('content-type') || '';
   return { status: r.status, headers: r.headers, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+}
+// Downloads are browser form posts with the token in the body.
+const download = (url, t) => call('POST', url, { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, form: t == null ? undefined : new URLSearchParams({ t }) });
+// A second app with its own data and rate limits, for tests that must start clean.
+async function freshApp() {
+  const srv = createApp({ store: await makeStore(), files: await makeFiles() }).listen(0);
+  test.after(() => srv.close());
+  return `http://127.0.0.1:${srv.address().port}`;
 }
 const mp3 = (n) => Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200, n)]);
 function fileForm(n, buf = mp3(n)) {
@@ -61,6 +69,74 @@ test('admin setup needs the key', async () => {
   assert.equal(yes.status, 200);
   assert.equal(yes.data.station.is_admin, true);
   admin = yes.data.token;
+  assert.deepEqual(outbox.at(-1).to, ['f@example.com'], 'the admin is told the setup key was used');
+});
+
+test('the setup key stops working once an admin exists', async () => {
+  outbox.length = 0;
+  const other = await call('POST', '/api/admin/bootstrap', { body: { email: 'mallory@example.com', password: 'password2', key: 'test-setup-key' } });
+  assert.equal(other.status, 409);
+  assert.equal('token' in other.data, false);
+  const same = await call('POST', '/api/admin/bootstrap', { body: { email: 'f@example.com', password: 'password2', key: 'test-setup-key' } });
+  assert.equal(same.status, 409, 'cannot reset the admin password with the key');
+  assert.equal((await call('POST', '/api/login', { body: { email: 'f@example.com', password: 'password2' } })).status, 401);
+  assert.equal((await call('GET', '/api/me', { token: admin })).status, 200, 'the admin session still works');
+  assert.equal(outbox.length, 2, 'each refused use is reported');
+  assert.match(outbox[0].subject, /setup key was used/);
+  assert.equal((await call('POST', '/api/login', { body: { email: 'mallory@example.com', password: 'password2' } })).status, 401);
+});
+
+test('the setup key never takes over an existing station login', async () => {
+  const at = await freshApp();
+  assert.equal((await call('POST', '/api/register', { at, body: { email: 'pat@example.com', password: 'password1', call_letters: 'wabc', market: 'Elgin' } })).status, 201);
+  const r = await call('POST', '/api/admin/bootstrap', { at, body: { email: 'PAT@example.com', password: 'taken-over', key: 'test-setup-key' } });
+  assert.equal(r.status, 409);
+  assert.equal('token' in r.data, false);
+  assert.equal((await call('POST', '/api/login', { at, body: { email: 'pat@example.com', password: 'taken-over' } })).status, 401);
+  const login = await call('POST', '/api/login', { at, body: { email: 'pat@example.com', password: 'password1' } });
+  assert.equal(login.status, 200, 'the original password still works');
+  assert.equal(login.data.station.is_admin, false);
+  assert.equal(login.data.station.approved, false);
+  // No admin exists yet, so a different email can still set one up.
+  assert.equal((await call('POST', '/api/admin/bootstrap', { at, body: { email: 'team@example.com', password: 'password1', key: 'test-setup-key' } })).status, 200);
+});
+
+test('a spoofed X-Forwarded-For does not reset the login limit', async () => {
+  const at = await freshApp();
+  // Cloud Run's front end appends the real address; everything to its left is the client's.
+  const from = (real) => ({ 'X-Forwarded-For': `10.${Math.floor(Math.random() * 255)}.0.${Math.floor(Math.random() * 255)}, ${real}` });
+  for (let i = 0; i < 10; i++) {
+    const r = await call('POST', i % 2 ? '/api/LOGIN/' : '/api/login', { at, headers: from('203.0.113.9'), body: { email: 'x@example.com', password: 'wrong-pass' } });
+    assert.equal(r.status, 401, `try ${i + 1} is allowed`);
+  }
+  const over = await call('POST', '/api/login', { at, headers: from('203.0.113.9'), body: { email: 'x@example.com', password: 'wrong-pass' } });
+  assert.equal(over.status, 429, 'the request after the limit is refused, whatever the client wrote in the header');
+  const other = await call('POST', '/api/login', { at, headers: from('198.51.100.7'), body: { email: 'x@example.com', password: 'wrong-pass' } });
+  assert.equal(other.status, 401, 'a different real address has its own count');
+});
+
+test('a full limiter drops only expired entries, never live counts', () => {
+  let now = 1_000_000;
+  const lim = limiter(2, 60_000, { maxKeys: 3, now: () => now });
+  const hit = (ip) => { let code = 200; lim({ ip }, { status: (c) => { code = c; return { json: () => {} }; } }, () => {}); return code; };
+  assert.equal(hit('victim-target'), 200);
+  assert.equal(hit('victim-target'), 200);
+  assert.equal(hit('victim-target'), 429);
+  now += 61_000; // the old entries below expire, the attacker's next ones do not
+  hit('old-1');
+  now += 2_000;
+  for (let i = 0; i < 10; i++) { hit('flood-' + i); now += 1_000; }
+  assert.ok(lim.size() <= 12);
+  // Live count for a fresh attacker survives the flood.
+  assert.equal(hit('guesser'), 200);
+  assert.equal(hit('guesser'), 200);
+  for (let i = 0; i < 10; i++) { hit('flood2-' + i); now += 1_000; }
+  assert.equal(hit('guesser'), 429, 'flooding the table did not reset the count');
+  now += 120_000;
+  hit('late');
+  now += 2_000;
+  hit('later');
+  assert.equal(lim.size(), 2, 'expired entries are swept once the table is over its size');
 });
 
 test('a station registers, cannot self-approve, and sees nothing until approved', async () => {
@@ -81,6 +157,7 @@ test('a station registers, cannot self-approve, and sees nothing until approved'
   assert.equal((await call('POST', '/api/download-token', { token: station })).status, 403);
   assert.equal((await call('GET', '/api/admin/stations', { token: station })).status, 403);
   assert.equal((await call('PATCH', '/api/me', { token: station, body: { approved: true, is_admin: true, auto_delivery: true } })).data.station.approved, false);
+  assert.equal((await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'someone@example.com' } })).status, 403);
   assert.equal((await call('GET', '/api/shows')).status, 401);
 });
 
@@ -96,12 +173,18 @@ test('show numbers, drafts, publishing rules', async () => {
   for (let n = 1; n <= 8; n++) assert.equal((await call('POST', `/api/admin/shows/101/breaks/${n}/file`, { token: admin, form: fileForm(n) })).status, 200);
   assert.equal((await call('POST', '/api/admin/shows/101/breaks/9/file', { token: admin, form: fileForm(9) })).status, 400);
   // 102 airs in the future, 103 stays a draft
-  await call('PUT', '/api/admin/shows/102', { token: admin, body: { title: 'Second', air_date: day(5) } });
+  assert.equal((await call('PUT', '/api/admin/shows/102', { token: admin, body: { title: 'Second', air_date: day(5), create: true } })).status, 200);
   for (let n = 1; n <= 8; n++) await call('POST', `/api/admin/shows/102/breaks/${n}/file`, { token: admin, form: fileForm(n) });
   await call('PUT', '/api/admin/shows/103', { token: admin, body: { title: 'Draft', air_date: day(12) } });
   list = await call('GET', '/api/shows', { token: admin });
   assert.equal(list.data.next_number, 104);
   assert.equal(list.data.shows.length, 3);
+  // A window opened before 101 was saved still thinks 101 is the next free number.
+  const stale = await call('PUT', '/api/admin/shows/101', { token: admin, body: { title: 'Stale tab', air_date: day(30), create: true } });
+  assert.equal(stale.status, 409);
+  const s101 = (await call('GET', '/api/shows', { token: admin })).data.shows.find((s) => s.number === 101);
+  assert.equal(s101.title, 'When the Plan Changes');
+  assert.equal(s101.breaks.filter((b) => b.has_file).length, 8);
 });
 
 test('approval emails the station; publishing emails once', async () => {
@@ -111,7 +194,28 @@ test('approval emails the station; publishing emails once', async () => {
   await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true } });
   assert.equal(outbox.length, 1);
   assert.deepEqual(outbox[0].to, ['sam@example.com']);
+  outbox.length = 0;
+  const change = await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } });
+  assert.equal(change.status, 200);
+  assert.equal(change.data.confirm_sent, true);
+  assert.equal(change.data.station.delivery_email, null, 'not used until confirmed');
+  assert.equal(change.data.station.delivery_email_pending, 'traffic@example.com');
+  assert.deepEqual(outbox[0].to, ['traffic@example.com']);
+  const first = outbox[0].text.match(/#delivery=(\S+)/)[1];
+  // Changing it again replaces the pending address; the first link stops working.
+  await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'wrong@example.com' } });
   await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } });
+  assert.equal(outbox.length, 3);
+  const latest = outbox[2].text.match(/#delivery=(\S+)/)[1];
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: 'x.y' } })).status, 400);
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: station } })).status, 400, 'a session token is not a confirmation');
+  const ok = await call('POST', '/api/delivery-email/confirm', { body: { token: latest } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.call_letters, 'KXYZ');
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: first } })).status, 400, 'used links do not work again');
+  const me = (await call('GET', '/api/me', { token: station })).data.station;
+  assert.equal(me.delivery_email, 'traffic@example.com');
+  assert.equal(me.delivery_email_pending, null);
   outbox.length = 0;
   const pub = await call('POST', '/api/admin/shows/101/publish', { token: admin });
   assert.equal(pub.status, 200);
@@ -120,7 +224,14 @@ test('approval emails the station; publishing emails once', async () => {
   assert.match(outbox[0].subject, /Show 101/);
   await call('POST', '/api/admin/shows/101/publish', { token: admin });
   assert.equal(outbox.length, 1, 'publishing again does not email again');
-  await call('POST', '/api/admin/shows/102/publish', { token: admin });
+  outbox.fail = true;
+  const failed = await call('POST', '/api/admin/shows/102/publish', { token: admin });
+  outbox.fail = false;
+  assert.equal(failed.status, 200);
+  assert.equal(failed.data.show.status, 'published');
+  assert.equal(failed.data.emailed, 0);
+  assert.equal(failed.data.mail_failed, true, 'the page is told the email did not go out');
+  assert.equal(pub.data.mail_failed, false);
 });
 
 test('stations see published shows only, with numbered file names', async () => {
@@ -132,17 +243,19 @@ test('stations see published shows only, with numbered file names', async () => 
   assert.equal(JSON.stringify(list.data).includes('Draft'), false);
 });
 
-test('downloads need a fresh download token', async () => {
-  assert.equal((await call('GET', '/api/shows/101/breaks/1/file')).status, 401);
-  assert.equal((await call('GET', '/api/shows/101/breaks/1/file?t=' + station)).status, 401, 'a session token is not a download token');
+test('downloads need a fresh download token, sent in the body', async () => {
+  assert.equal((await download('/api/shows/101/breaks/1/file')).status, 401);
+  assert.equal((await download('/api/shows/101/breaks/1/file', station)).status, 401, 'a session token is not a download token');
   const t = (await call('POST', '/api/download-token', { token: station })).data.t;
-  const f = await call('GET', '/api/shows/101/breaks/3/file?t=' + t);
+  assert.equal((await call('GET', '/api/shows/101/breaks/3/file?t=' + t)).status, 404, 'tokens in the address are not accepted');
+  assert.equal((await call('GET', '/api/shows/102/zip?t=' + t)).status, 404);
+  const f = await download('/api/shows/101/breaks/3/file', t);
   assert.equal(f.status, 200);
   assert.equal(f.headers.get('content-disposition'), 'attachment; filename="ALT101-03.mp3"');
   assert.deepEqual(f.data, mp3(3));
-  assert.equal((await call('GET', '/api/shows/103/breaks/1/file?t=' + t)).status, 404, 'drafts are hidden');
-  assert.equal((await call('GET', '/api/shows/103/zip?t=' + t)).status, 404);
-  const zip = await call('GET', '/api/shows/102/zip?t=' + t);
+  assert.equal((await download('/api/shows/103/breaks/1/file', t)).status, 404, 'drafts are hidden');
+  assert.equal((await download('/api/shows/103/zip', t)).status, 404);
+  const zip = await download('/api/shows/102/zip', t);
   assert.equal(zip.status, 200);
   assert.equal(zip.data.subarray(0, 2).toString(), 'PK');
   assert.ok(zip.data.includes(Buffer.from('ALT102-08.mp3')));
