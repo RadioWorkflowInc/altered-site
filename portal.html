@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Station Portal | Altered with Fletcher Ford</title>
+<meta name="description" content="Altered station portal.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap">
+<style>
+html{scroll-behavior:smooth}
+body{margin:0;background:#02416F}
+a{color:#9FD3FF}a:hover{color:#FFFFFF}
+input,select,button,textarea{font-family:inherit}
+img{max-width:100%}
+</style>
+<link rel="stylesheet" href="assets/portal.css">
+</head>
+<body>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #FFFFFF; background: #02416F; font-size: 16px; line-height: 1.6">
+<header style="background: #02416F; border-bottom: 1px solid #2F6A99">
+<div style="max-width: 1240px; margin: 0 auto; padding: 10px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 26px">
+<a href="index.html" style="display: flex; flex-direction: column; line-height: 1; padding: 8px 0; text-decoration: none; color: #FFFFFF"><span style="font-weight: 900; font-size: 30px; letter-spacing: -0.04em">Altered</span><span style="font-weight: 700; font-size: 11px; margin-top: 4px">with Fletcher Ford</span></a>
+<nav aria-label="Main" style="display: flex; flex-wrap: wrap; gap: 4px 24px; margin-left: auto; font-size: 14px; font-weight: 600">
+<a href="index.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Home</a>
+<a href="listen.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="brents-picks.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Brent&#39;s Picks</a>
+<a href="playlist.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Favorite Tunes</a>
+<a href="stations.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">For Stations</a>
+<a href="team.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Team</a>
+</nav>
+<a href="stations.html" style="background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; font-size: 14px; padding: 13px 22px; border-radius: 12px">Carry the Show</a>
+</div>
+</header>
+<main class="p-wrap">
+<div style="display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;justify-content:space-between">
+<div style="display:flex;flex-direction:column;gap:10px"><p class="p-kicker">Affiliate portal</p><h1 class="p-h1">Your shows</h1></div>
+<p class="p-muted" id="who" style="margin:0"></p>
+</div>
+<p id="gate" class="p-msg info" role="status">Loading your shows...</p>
+
+<div id="app" class="p-hide" style="display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:10px">
+<p class="p-muted p-small" style="margin:0">Shows are posted weeks ahead. Pick one by its show number.</p>
+<div class="p-pills" id="pills"></div>
+</div>
+<div class="p-cols">
+<section class="p-card p-main" id="show" aria-live="polite"></section>
+<aside class="p-side">
+<section class="p-card light">
+<h2>New show emails</h2>
+<p class="p-muted p-small">Get an email with the link as soon as each new show is posted.</p>
+<label class="p-check"><input id="d-auto" type="checkbox"><span>Email us when a show is posted</span></label>
+<div class="p-field"><label for="d-email">Send it to</label><input class="p-input" id="d-email" type="email" autocomplete="email"></div>
+<button class="p-btn navy wide" id="d-save" type="button">Save</button>
+<p id="d-msg" class="p-msg" role="status"></p>
+</section>
+<section class="p-card">
+<h2>How files are named</h2>
+<p class="p-muted p-small">Every file starts with the show number, then the break number: ALT101-01.mp3 is show 101, break 1. A show loaded weeks ahead never gets mixed up with another.</p>
+</section>
+<section class="p-card">
+<h2>Clock and log notes</h2>
+<p class="p-muted p-small">Local stops at 04:06, 20:35, 33:23 and 45:56. Network minutes at 12:38, 29:22 and 58:54.</p>
+<p><a href="stations.html#clock" style="font-weight:700">Open the full clock</a></p>
+</section>
+</aside>
+</div>
+<section>
+<h2 style="margin:0 0 12px;font-weight:800;font-size:24px">Past shows</h2>
+<ul class="p-list" id="past"></ul>
+</section>
+</div>
+</main>
+<footer style="background: #012A49">
+<div style="max-width: 1240px; margin: 0 auto; padding: 56px 24px 36px; display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between">
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 900; font-size: 48px; line-height: 0.9; letter-spacing: -0.045em">Altered</span><span style="font-weight: 800">with Fletcher Ford</span><span style="font-size: 14px; color: #D5E6F6">Music. Faith. Perspective.</span><span style="font-size: 14px; color: #FFFFFF; font-weight: 600">info@alteredradio.com · 815-264-2289</span></div>
+<nav aria-label="Footer" style="display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 600">
+<a href="listen.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Listen</a>
+<a href="stations.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">For Stations</a>
+</nav>
+<span style="font-size: 13px; color: #BBD6F0">© 2026 Altered with Fletcher Ford · alteredradio.com</span>
+</div>
+</footer>
+</div>
+<script src="assets/portal-config.js"></script>
+<script src="assets/portal.js"></script>
+<script>
+(function () {
+  var A = window.Altered, $ = A.$, el = A.el;
+  var shows = [], current = null, station = null, airNumber = null;
+
+  function gate(kind, text) { A.msg($('gate'), kind, text); }
+
+  async function start() {
+    if (!A.configured) return gate('info', 'The station portal is being set up and will open here soon.');
+    station = await A.me();
+    if (!station) { location.href = 'affiliates.html'; return; }
+    var who = $('who');
+    who.textContent = 'Signed in as ' + (station.call_letters || station.email) + ' · ';
+    who.appendChild(el('button', { class: 'p-link', type: 'button', text: 'Log out', onclick: A.signOut }));
+    if (station.is_admin) {
+      who.appendChild(document.createTextNode(' · '));
+      who.appendChild(el('a', { href: 'upload.html', text: 'Upload a show' }));
+    }
+    if (!(station.approved || station.is_admin)) return gate('info', 'Your request is in. Shows appear here as soon as your market is confirmed.');
+    var d;
+    try { d = await A.api('GET', '/api/shows'); } catch (e) { return gate('err', A.err(e)); }
+    shows = d.shows.filter(function (s) { return s.status === 'published'; }).sort(function (a, b) { return a.air_date < b.air_date ? -1 : 1; });
+    airNumber = d.on_air;
+    $('d-auto').checked = !!station.auto_delivery;
+    $('d-email').value = station.delivery_email_pending || station.delivery_email || station.email || '';
+    pending();
+    $('gate').textContent = '';
+    $('app').classList.remove('p-hide');
+    if (!shows.length) {
+      $('show').appendChild(el('p', { class: 'p-muted', text: 'No shows are posted yet. The first one will appear here.' }));
+      return;
+    }
+    current = shows.filter(function (s) { return s.number === airNumber; })[0] || shows[0];
+    render();
+  }
+
+  function render() {
+    var air = shows.filter(function (s) { return s.number === airNumber; })[0], airDate = air ? air.air_date : '0000-00-00';
+    var pills = $('pills'), past = $('past');
+    pills.textContent = ''; past.textContent = '';
+    shows.forEach(function (s) {
+      if (s.air_date < airDate) return;
+      pills.appendChild(el('button', {
+        class: 'p-pill', type: 'button', 'aria-pressed': s === current ? 'true' : 'false',
+        onclick: function () { current = s; render(); }
+      }, [
+        el('b', { text: 'Show ' + s.number }),
+        el('span', { text: 'Airs ' + A.dateShort(s.air_date) + (s === air ? ' · this week' : '') })
+      ]));
+    });
+    var older = shows.filter(function (s) { return s.air_date < airDate; }).reverse();
+    if (!older.length) past.appendChild(el('li', {}, [el('span', { class: 'p-muted', text: 'Earlier shows stay here, newest first, so you can pull a rerun or replace a file.' })]));
+    older.forEach(function (s) {
+      past.appendChild(el('li', {}, [
+        el('span', { class: 'p-num', text: String(s.number), style: 'width:48px' }),
+        el('span', { class: 'p-grow' }, [el('b', { text: s.title }), el('span', { class: 'p-muted p-small', text: 'Aired ' + A.dateLong(s.air_date) })]),
+        el('button', { class: 'p-btn ghost small', type: 'button', text: 'Open', onclick: function () { current = s; render(); $('show').scrollIntoView({ behavior: 'smooth' }); } })
+      ]));
+    });
+    renderShow(current);
+  }
+
+  function renderShow(s) {
+    var box = $('show'); box.textContent = '';
+    var msg = el('p', { class: 'p-msg', role: 'status' });
+    function get(path, btn) {
+      btn.disabled = true;
+      A.download(path).catch(function (e) { A.msg(msg, 'err', A.err(e)); }).then(function () { btn.disabled = false; });
+    }
+    var zipBtn = el('button', { class: 'p-btn white', type: 'button', text: 'Download Show ' + s.number + ' (ZIP)' });
+    zipBtn.addEventListener('click', function () { get('/api/shows/' + s.number + '/zip', zipBtn); });
+    box.appendChild(el('div', { style: 'display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between' }, [
+      el('div', {}, [
+        el('p', { class: 'p-kicker', text: 'Show ' + s.number, style: 'margin-bottom:4px' }),
+        el('h2', { text: s.title, style: 'font-size:28px' }),
+        el('p', { class: 'p-muted', text: 'Airs ' + A.dateLong(s.air_date) + ' · ' + s.breaks.length + ' breaks · ' + A.len(s.total_seconds) + ' total' })
+      ]),
+      zipBtn
+    ]));
+    box.appendChild(msg);
+    if (s.summary) box.appendChild(el('p', { class: 'p-muted', text: s.summary }));
+    var list = el('ol', { class: 'p-list' });
+    s.breaks.forEach(function (b) {
+      var btn = el('button', { class: 'p-btn ghost small', type: 'button', text: 'Download MP3' });
+      btn.addEventListener('click', function () { get('/api/shows/' + s.number + '/breaks/' + b.n + '/file', btn); });
+      list.appendChild(el('li', {}, [
+        el('span', { class: 'p-num', text: A.pad2(b.n) }),
+        el('span', { class: 'p-grow' }, [el('b', { text: b.title }), el('span', { class: 'p-file', text: b.file_name })]),
+        el('span', { class: 'p-len', text: A.len(b.seconds) }),
+        btn
+      ]));
+    });
+    box.appendChild(list);
+    box.appendChild(el('p', { class: 'p-muted p-small', text: 'Run the breaks in order. Your songs fill the rest of the hour.' }));
+  }
+
+  // A new address only counts once someone at that address presses the link we email it.
+  function pending() {
+    if (!station.delivery_email_pending) return A.msg($('d-msg'), '', '');
+    A.msg($('d-msg'), 'info', 'Waiting for ' + station.delivery_email_pending + ' to confirm. Until then notices go to ' + (station.delivery_email || station.email) + '.');
+  }
+
+  $('d-save').addEventListener('click', async function () {
+    try {
+      var d = await A.api('PATCH', '/api/me', { auto_delivery: $('d-auto').checked, delivery_email: $('d-email').value.trim() });
+      station = d.station;
+      if (d.confirm_sent) A.msg($('d-msg'), 'ok', 'Saved. We emailed ' + station.delivery_email_pending + ' a link. Notices go there once it is confirmed.');
+      else if (station.delivery_email_pending) pending();
+      else A.msg($('d-msg'), 'ok', 'Saved.');
+    } catch (e) { A.msg($('d-msg'), 'err', A.err(e)); }
+  });
+
+  start();
+})();
+</script>
+</body>
+</html>
