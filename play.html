@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listen now | Altered with Fletcher Ford</title>
+<meta name="description" content="Real stories, honest faith and hard-earned perspective. Tap play and hear the newest episode of Altered with Fletcher Ford right now.">
+<link rel="canonical" href="https://www.alteredradio.com/play.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Altered with Fletcher Ford">
+<meta property="og:url" content="https://www.alteredradio.com/play.html">
+<meta property="og:title" content="Listen now: Altered with Fletcher Ford">
+<meta property="og:description" content="Real stories, honest faith and hard-earned perspective. Tap play and hear the newest episode of Altered with Fletcher Ford right now.">
+<meta property="og:image" content="https://www.alteredradio.com/assets/altered-share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Altered with Fletcher Ford. Music. Faith. Perspective.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Listen now: Altered with Fletcher Ford">
+<meta name="twitter:description" content="Real stories, honest faith and hard-earned perspective. Tap play and hear the newest episode of Altered with Fletcher Ford right now.">
+<meta name="twitter:image" content="https://www.alteredradio.com/assets/altered-share.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800;900&display=swap">
+<style>
+body{margin:0;background:#012A49}
+a{color:#9FD3FF}a:hover{color:#FFFFFF}
+button,input{font-family:inherit}
+img{max-width:100%}
+</style>
+</head>
+<body>
+<div style="font-family: Montserrat, system-ui, sans-serif; color: #FFFFFF; background: #012A49; font-size: 16px; line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 22px 16px 40px; box-sizing: border-box">
+<a href="index.html" style="display: flex; flex-direction: column; align-items: center; line-height: 1; text-decoration: none; color: #FFFFFF"><span style="font-weight: 900; font-size: 40px; letter-spacing: -0.04em">Altered</span><span style="font-weight: 700; font-size: 13px; margin-top: 4px">with Fletcher Ford</span></a>
+<p style="margin: 0; text-align: center; font-weight: 700; font-size: 18px">Tap play. The newest episode is ready.</p>
+<div class="ap-phone" id="ap">
+<div class="ap-screen">
+<div class="ap-speaker" aria-hidden="true"></div>
+<div class="ap-now">
+<img class="ap-cover" id="ap-cover" src="assets/altered-banner.jpg" alt="">
+<div class="ap-meta"><span class="ap-show">Altered with Fletcher Ford</span><span class="ap-title" id="ap-title">Loading episodes…</span><span class="ap-date" id="ap-date"></span></div>
+</div>
+<div class="ap-bar"><input type="range" id="ap-seek" min="0" max="1000" value="0" aria-label="Seek"><div class="ap-times"><span id="ap-cur">0:00</span><span id="ap-dur">0:00</span></div></div>
+<div class="ap-controls">
+<button type="button" id="ap-prev" aria-label="Previous episode"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M6 5v14M20 5l-11 7 11 7z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+<button type="button" id="ap-play" class="ap-playbtn" aria-label="Play"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path id="ap-icon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
+<button type="button" id="ap-next" aria-label="Next episode"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M18 5v14M4 5l11 7-11 7z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+</div>
+<p class="ap-listhead">Episodes</p>
+<ol class="ap-list" id="ap-list"></ol>
+<audio id="ap-audio" preload="none"></audio>
+</div>
+</div>
+<div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; font-size: 14px; font-weight: 700; max-width: 420px">
+<a href="https://podcasts.apple.com/us/podcast/altered-with-fletcher-ford/id1656336174" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/applepodcasts.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">Apple Podcasts</a><a href="https://open.spotify.com/show/0XmmBefmnvW3reKaysZPOh" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/spotify.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">Spotify</a><a href="https://www.iheart.com/podcast/53-the-fletcher-ford-show-81745806/" target="_blank" rel="noopener" style="border: 1px solid rgba(255,255,255,0.5); border-radius: 12px; padding: 12px 16px; color: #FFFFFF; text-decoration: none; display: inline-flex; align-items: center; gap: 10px"><img src="https://cdn.jsdelivr.net/npm/simple-icons@16.39.0/icons/iheartradio.svg" alt="" width="20" height="20" onerror="this.remove()" style="display: block; filter: invert(1);">iHeart</a>
+</div>
+<p style="margin: 0; text-align: center; font-size: 14px; color: #D5E6F6">Music. Faith. Perspective. <a href="index.html" style="font-weight: 700">More about the show →</a></p>
+</div>
+<style>
+.ap-phone{flex:0 0 auto;width:min(340px,100%);box-sizing:border-box;background:#0B0B0D;border-radius:52px;padding:11px;box-shadow:0 30px 80px rgba(0,0,0,.55),inset 0 0 0 2px #2A2A30}
+.ap-screen{position:relative;height:660px;border-radius:42px;overflow:hidden;background:linear-gradient(#02416F,#012A49 55%,#011C31);display:flex;flex-direction:column;padding:44px 18px 14px;box-sizing:border-box;color:#fff;font-family:Montserrat,system-ui,sans-serif}
+.ap-speaker{position:absolute;top:12px;left:50%;transform:translateX(-50%);width:92px;height:22px;border-radius:12px;background:#0B0B0D}
+.ap-now{display:flex;gap:14px;align-items:center}
+.ap-cover{width:86px;height:86px;flex:none;border-radius:16px;object-fit:cover;background:#01335A}
+.ap-meta{min-width:0;display:flex;flex-direction:column;gap:3px}
+.ap-show{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#9FD3FF}
+.ap-title{font-weight:800;font-size:17px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ap-date{font-size:12px;color:#D5E6F6}
+.ap-bar{margin-top:16px}
+.ap-bar input{width:100%;height:24px;margin:0;accent-color:#9FD3FF}
+.ap-times{display:flex;justify-content:space-between;font-size:12px;color:#D5E6F6}
+.ap-controls{display:flex;justify-content:center;align-items:center;gap:26px;margin:6px 0 12px}
+.ap-controls button{width:48px;height:48px;border:0;border-radius:50%;background:transparent;color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.ap-controls .ap-playbtn{width:66px;height:66px;background:#fff;color:#02416F}
+.ap-controls button:focus-visible,.ap-list button:focus-visible{outline:3px solid #9FD3FF;outline-offset:2px}
+.ap-listhead{margin:0 0 6px;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#9FD3FF}
+.ap-list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1 1 auto;border-top:1px solid rgba(255,255,255,.18)}
+.ap-list button{width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid rgba(255,255,255,.12);color:#fff;padding:11px 4px;min-height:48px;display:flex;gap:10px;align-items:baseline;cursor:pointer;font:inherit}
+.ap-list button[aria-current="true"]{background:rgba(159,211,255,.16)}
+.ap-n{font-size:12px;font-weight:700;color:#9FD3FF;width:20px;flex:none}
+.ap-t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ap-t b{font-size:14px;font-weight:700;line-height:1.25}
+.ap-t span{font-size:12px;color:#D5E6F6}
+.ap-list a{color:#9FD3FF;display:block;padding:14px 4px;font-weight:700}
+</style>
+<script>
+(function(){
+var FEED='https://feed.podbean.com/thefletcherfordshow/feed.xml';
+var $=function(id){return document.getElementById(id)};
+var audio=$('ap-audio'),list=$('ap-list'),eps=[],cur=-1;
+function fmt(s){s=Math.max(0,Math.floor(s||0));var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+(m<10?'0':''):'')+m+':'+(x<10?'0':'')+x}
+function secs(d){if(!d)return 0;if(/^\d+$/.test(d))return +d;return d.split(':').reduce(function(a,b){return a*60+(+b||0)},0)}
+function icon(playing){$('ap-icon').setAttribute('d',playing?'M6 4h4v16H6zM14 4h4v16h-4z':'M7 4l14 8-14 8z');$('ap-play').setAttribute('aria-label',playing?'Pause':'Play')}
+function show(i){cur=i;var e=eps[i];var nb=$('ap-notes');if(nb){nb.hidden=false;nb.style.display='flex';$('ap-nk').textContent=[e.num?'Episode '+e.num:'',e.date,e.dur?Math.max(1,Math.round(e.dur/60))+' min':''].filter(Boolean).join(' · ');$('ap-nt').textContent=e.title;$('ap-nd').textContent=e.desc}$('ap-title').textContent=e.title;$('ap-date').textContent=e.date;$('ap-dur').textContent=fmt(e.dur);$('ap-cur').textContent='0:00';$('ap-seek').value=0;$('ap-cover').src=e.img;
+ Array.prototype.forEach.call(list.querySelectorAll('button'),function(b,j){if(j===i)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current')})}
+function play(i){if(i<0||i>=eps.length)return;if(i!==cur||!audio.src){show(i);audio.src=eps[i].audio}var p=audio.play();if(p&&p.catch)p.catch(function(){icon(false)})}
+$('ap-play').onclick=function(){if(!eps.length)return;if(cur<0||!audio.src)return play(Math.max(cur,0));if(audio.paused){var p=audio.play();if(p&&p.catch)p.catch(function(){icon(false)})}else audio.pause()};
+$('ap-prev').onclick=function(){if(eps.length)play((cur-1+eps.length)%eps.length)};
+$('ap-next').onclick=function(){if(eps.length)play((cur+1)%eps.length)};
+audio.onplay=function(){icon(true)};audio.onpause=function(){icon(false)};audio.onended=function(){icon(false)};
+audio.ontimeupdate=function(){var d=audio.duration||(eps[cur]&&eps[cur].dur)||0;$('ap-cur').textContent=fmt(audio.currentTime);if(d){$('ap-dur').textContent=fmt(d);$('ap-seek').value=Math.round(audio.currentTime/d*1000)}};
+$('ap-seek').oninput=function(){var d=audio.duration||0;if(d)audio.currentTime=this.value/1000*d};
+function fail(){$('ap-title').textContent='Listen on Podbean';list.innerHTML='';var li=document.createElement('li'),a=document.createElement('a');a.href='https://thefletcherfordshow.podbean.com';a.textContent='Open all episodes on Podbean';li.appendChild(a);list.appendChild(li)}
+fetch(FEED).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){
+ var doc=new DOMParser().parseFromString(t,'text/xml');
+ var chan=(doc.querySelector('channel > image > url')||{}).textContent||'assets/altered-banner.jpg';
+ Array.prototype.forEach.call(doc.querySelectorAll('item'),function(it){
+  var enc=it.querySelector('enclosure');if(!enc)return;
+  var im=it.getElementsByTagName('itunes:image')[0],du=it.getElementsByTagName('itunes:duration')[0],pd=it.querySelector('pubDate');
+  var dt=pd?new Date(pd.textContent):null;
+  var ds=it.querySelector('description'),nu=it.getElementsByTagName('itunes:episode')[0];var dp=new DOMParser().parseFromString('<div>'+(ds?ds.textContent:'').replace(/<\/p>|<br\s*\/?>/gi,'$& ')+'</div>','text/html');Array.prototype.forEach.call(dp.querySelectorAll('script,style'),function(n){n.remove()});var dd=dp.body.textContent.replace(/\s+/g,' ').trim();
+  eps.push({link:((it.querySelector('link')||{}).textContent||'').trim(),desc:dd,num:nu?nu.textContent.trim():'',title:(it.querySelector('title')||{}).textContent||'Episode',audio:enc.getAttribute('url'),img:im?im.getAttribute('href'):chan,dur:secs(du?du.textContent:''),date:dt&&!isNaN(dt)?dt.toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):''});
+ });
+ if(!eps.length)return fail();
+ eps.forEach(function(e,i){var li=document.createElement('li'),b=document.createElement('button');b.type='button';
+  var n=document.createElement('span');n.className='ap-n';n.textContent=(i+1<10?'0':'')+(i+1);
+  var w=document.createElement('span');w.className='ap-t';var tt=document.createElement('b');tt.textContent=e.title;var s=document.createElement('span');s.textContent=e.date+(e.dur?' · '+fmt(e.dur):'');
+  w.appendChild(tt);w.appendChild(s);b.appendChild(n);b.appendChild(w);b.onclick=function(){play(i)};li.appendChild(b);list.appendChild(li)});
+ var want=(new URLSearchParams(location.search).get('e')||'').toLowerCase(),st=0;if(want)eps.forEach(function(e,i){var m=/\/e\/([^\/]+)\/?$/.exec(e.link);if(m&&m[1].toLowerCase()===want)st=i});
+ show(st);
+}).catch(fail);
+})();
+</script>
+</body>
+</html>
