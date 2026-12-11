@@ -412,6 +412,7 @@ test('a new request is shown to the show team only once its email is confirmed',
   assert.equal((await call('GET', '/api/me', { at: f.at, token: session })).status, 401);
   assert.equal((await call('POST', '/api/login', { at: f.at, body: { email: 'new@example.com', password: 'password1' } })).status, 401);
   assert.equal((await call('POST', '/api/register', { at: f.at, body: { email: 'new@example.com', password: 'password2', call_letters: 'wnew', market: 'Rockford' } })).status, 201);
+  assert.equal((await call('GET', '/api/me', { at: f.at, token: session })).status, 401, 'a session from the deleted login does not work on the new one');
   assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: link } })).status, 400);
   assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, false);
 });
@@ -424,11 +425,21 @@ test('ten wrong passwords lock a login for 15 minutes, whatever address they com
   assert.equal((await login('wrong-pass', 0)).status, 401);
   assert.equal((await login('password1', 0)).status, 200, 'a right password clears the count');
   for (let i = 1; i <= 10; i++) assert.equal((await login('wrong-pass', i)).status, 401);
-  assert.equal((await login('password1', 11)).status, 429, 'locked even with the right password');
-  assert.equal((await login('wrong-pass', 12)).status, 401, 'a guesser is not told about the lock');
+  const right = await login('password1', 11), wrong = await login('wrong-pass', 12);
+  assert.equal(right.status, 429, 'locked even with the right password');
+  assert.deepEqual([wrong.status, wrong.data], [right.status, right.data], 'a guess during the lock learns nothing');
   for (let i = 1; i <= 11; i++) assert.equal((await login('wrong-pass', 20 + i, 'nobody@example.com')).status, 401);
   await f.store.updateStation(id, { login_locked_until: new Date(Date.now() - 1000).toISOString() });
   assert.equal((await login('password1', 40)).status, 200, 'the lock ends');
+  // A password reset lifts a lock and proves the login email.
+  for (let i = 1; i <= 10; i++) await login('wrong-pass', 50 + i);
+  assert.equal((await login('password1', 61)).status, 429);
+  outbox.length = 0;
+  await call('POST', '/api/password/forgot', { at: f.at, body: { email: 'pat@example.com' } });
+  const reset = await call('POST', '/api/password/reset', { at: f.at, body: { token: outbox[0].text.match(/#reset=(\S+)/)[1], password: 'password2' } });
+  assert.equal(reset.status, 200);
+  assert.equal(reset.data.station.email_verified, true);
+  assert.equal((await login('password2', 62)).status, 200);
 });
 
 test('a station gets at most five delivery confirmation emails a day', async () => {
@@ -447,6 +458,12 @@ test('a station gets at most five delivery confirmation emails a day', async () 
   assert.equal(me.delivery_email_pending, 'a5@example.com');
   await f.store.updateStation(id, { delivery_sends_since: new Date(Date.now() - 25 * 3600 * 1000).toISOString() });
   assert.equal((await call('PATCH', '/api/me', { at: f.at, token, body: { delivery_email: 'a6@example.com' } })).data.confirm_sent, true, 'a day later it works again');
+  // Requests sent all at once share the same count.
+  await f.store.updateStation(id, { delivery_sends: 0, delivery_sends_since: null });
+  outbox.length = 0;
+  const burst = await Promise.all(Array.from({ length: 12 }, (_, i) => call('PATCH', '/api/me', { at: f.at, token, body: { delivery_email: `b${i}@example.com` } })));
+  assert.equal(burst.filter((r) => r.status === 200).length, 5);
+  assert.equal(outbox.length, 5);
 });
 
 test('a download that stops half way closes the file reads', async () => {

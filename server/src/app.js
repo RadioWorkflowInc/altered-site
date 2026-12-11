@@ -194,7 +194,9 @@ export function createApp({ store, files }) {
     const call = str(b.call_letters, 20).toUpperCase(), market = str(b.market, 80);
     if (!call || !market) return bad(res, 400, 'Call letters and market are required.');
     const station = {
-      email, password_hash: await hashPassword(password), pw_v: 0,
+      // Tokens carry pw_v. Starting it at the clock (not 0) means tokens from a login that was
+      // deleted earlier never work on a new login at the same address.
+      email, password_hash: await hashPassword(password), pw_v: Date.now(),
       call_letters: call, market, format: str(b.format, 40), contact_name: str(b.contact_name, 80),
       auto_delivery: b.auto_delivery !== false, delivery_email: null,
       approved: false, is_admin: false, email_verified: false, created_at: new Date().toISOString()
@@ -236,12 +238,12 @@ export function createApp({ store, files }) {
     // Compare against a dummy hash when the account is missing so timing does not reveal it.
     const ok = await checkPassword(String(b.password || ''), s ? s.password_hash : '$2a$11$C6UzMDM.H6dfI/f/IKcEeO5uYQq9sNnS9Lr7hVY3ZV0JbWcP1W1yS');
     // After too many wrong passwords the account is locked for a while, whichever addresses
-    // they came from. Only the right password is told about the lock, so a guesser cannot
-    // use it to learn which emails have a login.
+    // they came from. While locked every password gets the same answer, so guessing on
+    // during the lock learns nothing.
     const locked = s && Date.parse(s.login_locked_until || 0) > Date.now();
-    if (s && !ok && !locked) await store.loginFailed(s.id, LOGIN_MAX_FAILS, LOGIN_LOCK_MS);
-    if (!s || !ok) return bad(res, 401, 'That email and password do not match.');
     if (locked) return bad(res, 429, 'Too many wrong passwords for this login. Wait 15 minutes, or reset the password.');
+    if (s && !ok) await store.loginFailed(s.id, LOGIN_MAX_FAILS, LOGIN_LOCK_MS);
+    if (!s || !ok) return bad(res, 401, 'That email and password do not match.');
     if (s.login_fails) await store.updateStation(s.id, { login_fails: 0 });
     res.json({ token: session(s), station: publicStation(s) });
   }));
@@ -335,18 +337,15 @@ export function createApp({ store, files }) {
     if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
     if (e === s.delivery_email_pending && Date.now() - Date.parse(s.delivery_sent_at || 0) < 10 * 60 * 1000) { await save(); return done(); }
     // However many addresses are tried, a station gets only a few confirmation emails a day.
-    const since = Date.parse(s.delivery_sends_since || 0), fresh = !(Date.now() - since < DELIVERY_WINDOW_MS);
-    const sends = fresh ? 0 : (s.delivery_sends || 0);
-    if (sends >= DELIVERY_MAX_SENDS) {
+    // Counted before sending (a failed send counts too), in one step in the store.
+    if (!(await store.countDeliverySend(s.id, DELIVERY_MAX_SENDS, DELIVERY_WINDOW_MS))) {
       await save();
       return bad(res, 429, 'That is enough confirmation emails for today. Try again tomorrow, or email info@alteredradio.com.');
     }
-    const counted = { delivery_sends: sends + 1, delivery_sends_since: fresh ? new Date().toISOString() : s.delivery_sends_since };
     const nonce = crypto.randomBytes(12).toString('base64url');
     const t = sign({ sub: s.id, p: 'delivery', e, n: nonce }, VERIFY_TTL);
     const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
       text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
-    if (sent !== null) Object.assign(patch, counted); // a failed send still counts
     if (!sent) {
       await save(); // keep the other settings even though the address did not change
       return sent === null
@@ -382,6 +381,11 @@ export function createApp({ store, files }) {
     res.json({ t: sign({ sub: req.station.id, p: 'download', v: req.station.pw_v || 0 }, DOWNLOAD_TTL) });
   });
 
+  // A browser leaving part way is normal; anything else (a missing file, storage trouble) is logged.
+  const logStreamError = (req) => (err) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error(JSON.stringify({ msg: 'download failed', path: req.path, error: String(err && err.stack || err) }));
+  };
+
   async function visibleShow(req, res) {
     const num = parseInt(req.params.number, 10);
     const show = Number.isInteger(num) ? await store.getShow(num) : null;
@@ -399,7 +403,7 @@ export function createApp({ store, files }) {
     res.setHeader('Content-Length', String(size));
     res.setHeader('Content-Disposition', `attachment; filename="${fileName(show.number, n)}"`);
     // pipeline closes the file read if the download fails or the browser goes away.
-    pipeline(files.read(fileKey(show.number, n)), res, () => {});
+    pipeline(files.read(fileKey(show.number, n)), res, logStreamError(req));
   }));
 
   app.post('/api/shows/:number/zip', formBody, download, wrap(async (req, res) => {
@@ -413,6 +417,7 @@ export function createApp({ store, files }) {
     // If the download fails or the browser goes away, stop the ZIP and close every file read.
     pipeline(zip, res, (err) => {
       if (!err) return;
+      logStreamError(req)(err);
       zip.abort();
       for (const src of sources) src.destroy();
     });

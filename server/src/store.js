@@ -25,6 +25,13 @@ class MemoryStore {
     if (!s) return;
     Object.assign(s, failPatch(s, max, lockMs)); this._save();
   }
+  // Counts one delivery confirmation email before it is sent. False once `max` were
+  // counted in the current window. Check and count in one step so parallel requests cannot pass.
+  async countDeliverySend(id, max, windowMs) {
+    const s = this.d.stations[id], patch = s && sendPatch(s, max, windowMs);
+    if (!patch) return false;
+    Object.assign(s, patch); this._save(); return true;
+  }
   async getShow(n) { return this.d.shows[n] ? structuredClone(this.d.shows[n]) : null; }
   async putShow(n, data) { this.d.shows[n] = structuredClone({ ...data, number: n }); this._save(); }
   // Create-only: false if the show already exists.
@@ -44,6 +51,13 @@ class MemoryStore {
 const failPatch = (s, max, lockMs) => {
   const n = (s.login_fails || 0) + 1;
   return n >= max ? { login_fails: 0, login_locked_until: new Date(Date.now() + lockMs).toISOString() } : { login_fails: n };
+};
+
+const sendPatch = (s, max, windowMs) => {
+  const now = Date.now(), fresh = !(now - Date.parse(s.delivery_sends_since || 0) < windowMs);
+  const n = fresh ? 0 : (s.delivery_sends || 0);
+  if (n >= max) return null;
+  return { delivery_sends: n + 1, delivery_sends_since: fresh ? new Date(now).toISOString() : s.delivery_sends_since };
 };
 
 const alreadyExists = (e) => e.code === 6 || /ALREADY_EXISTS/.test(String(e.message));
@@ -67,6 +81,14 @@ class FirestoreStore {
     await this.db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (snap.exists) tx.update(ref, failPatch(snap.data(), max, lockMs));
+    });
+  }
+  async countDeliverySend(id, max, windowMs) {
+    const ref = this.db.collection('stations').doc(id);
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref), patch = snap.exists && sendPatch(snap.data(), max, windowMs);
+      if (!patch) return false;
+      tx.update(ref, patch); return true;
     });
   }
   async getShow(n) {
