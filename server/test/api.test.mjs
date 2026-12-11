@@ -14,12 +14,13 @@ process.env.ADMIN_SETUP_KEY = 'test-setup-key';
 process.env.ALLOWED_ORIGINS = 'https://www.alteredradio.com';
 process.env.TIME_ZONE = 'America/Chicago';
 
-const { createApp, limiter } = await import('../src/app.js');
+const { createApp, limiter, clientKey } = await import('../src/app.js');
 const { makeStore } = await import('../src/store.js');
 const { makeFiles } = await import('../src/files.js');
 const { outbox } = await import('../src/mail.js');
 
-const app = createApp({ store: await makeStore(), files: await makeFiles() });
+const store = await makeStore();
+const app = createApp({ store, files: await makeFiles() });
 const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => server.close());
@@ -115,28 +116,46 @@ test('a spoofed X-Forwarded-For does not reset the login limit', async () => {
   assert.equal(other.status, 401, 'a different real address has its own count');
 });
 
-test('a full limiter drops only expired entries, never live counts', () => {
-  let now = 1_000_000;
-  const lim = limiter(2, 60_000, { maxKeys: 3, now: () => now });
+function fakeLimiter(max, opts) {
+  const lim = limiter(max, 60_000, opts);
   const hit = (ip) => { let code = 200; lim({ ip }, { status: (c) => { code = c; return { json: () => {} }; } }, () => {}); return code; };
-  assert.equal(hit('victim-target'), 200);
-  assert.equal(hit('victim-target'), 200);
-  assert.equal(hit('victim-target'), 429);
-  now += 61_000; // the old entries below expire, the attacker's next ones do not
-  hit('old-1');
-  now += 2_000;
-  for (let i = 0; i < 10; i++) { hit('flood-' + i); now += 1_000; }
-  assert.ok(lim.size() <= 12);
-  // Live count for a fresh attacker survives the flood.
+  return { lim, hit };
+}
+
+test('a full limiter sweeps expired entries and keeps live counts', () => {
+  let now = 1_000_000;
+  const { lim, hit } = fakeLimiter(2, { maxKeys: 3, now: () => now });
+  hit('old-1'); hit('old-2'); hit('old-3');
+  now += 61_000; // those three have expired
   assert.equal(hit('guesser'), 200);
   assert.equal(hit('guesser'), 200);
-  for (let i = 0; i < 10; i++) { hit('flood2-' + i); now += 1_000; }
-  assert.equal(hit('guesser'), 429, 'flooding the table did not reset the count');
-  now += 120_000;
-  hit('late');
-  now += 2_000;
-  hit('later');
-  assert.equal(lim.size(), 2, 'expired entries are swept once the table is over its size');
+  hit('new-1'); // table is over its size: the sweep drops only the expired entries
+  assert.equal(lim.size(), 2);
+  assert.equal(hit('guesser'), 429, 'the live count survived the sweep');
+});
+
+test('a limiter flooded with live callers stays bounded', () => {
+  let now = 1_000_000;
+  const { lim, hit } = fakeLimiter(2, { maxKeys: 50, now: () => now });
+  for (let i = 0; i < 5000; i++) { hit('flood-' + i); now += 1; assert.ok(lim.size() <= 50); }
+});
+
+test('IPv6 callers count per /64, IPv4 per address', () => {
+  assert.equal(clientKey('2001:db8:1:2:3:4:5:6'), clientKey('2001:db8:1:2::9'));
+  assert.equal(clientKey('2001:DB8:0001:0002:ffff::1'), '2001:db8:1:2::/64');
+  assert.notEqual(clientKey('2001:db8:1:3::1'), clientKey('2001:db8:1:2::1'));
+  assert.equal(clientKey('203.0.113.9'), '203.0.113.9');
+  assert.equal(clientKey('::ffff:203.0.113.9'), '::ffff:203.0.113.9');
+  const { hit } = fakeLimiter(2, { now: () => 0 });
+  hit('2001:db8:1:2::a'); hit('2001:db8:1:2::b');
+  assert.equal(hit('2001:db8:1:2::c'), 429, 'rotating within a /64 does not get a new count');
+});
+
+test('two setup requests at once create only one admin', async () => {
+  const at = await freshApp();
+  const tries = await Promise.all(['one@example.com', 'two@example.com', 'three@example.com'].map((email) =>
+    call('POST', '/api/admin/bootstrap', { at, body: { email, password: 'password1', key: 'test-setup-key' } })));
+  assert.deepEqual(tries.map((r) => r.status).sort(), [200, 409, 409]);
 });
 
 test('a station registers, cannot self-approve, and sees nothing until approved', async () => {
@@ -185,6 +204,11 @@ test('show numbers, drafts, publishing rules', async () => {
   const s101 = (await call('GET', '/api/shows', { token: admin })).data.shows.find((s) => s.number === 101);
   assert.equal(s101.title, 'When the Plan Changes');
   assert.equal(s101.breaks.filter((b) => b.has_file).length, 8);
+  // Two windows creating the same new number at once: one wins, the other is told.
+  const both = await Promise.all(['A', 'B'].map((t) => call('PUT', '/api/admin/shows/500', { token: admin, body: { title: t, create: true, status: 'draft' } })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+  const winner = both.find((r) => r.status === 200).data.show.title;
+  assert.equal((await call('GET', '/api/shows', { token: admin })).data.shows.find((s) => s.number === 500).title, winner);
 });
 
 test('approval emails the station; publishing emails once', async () => {
@@ -194,6 +218,9 @@ test('approval emails the station; publishing emails once', async () => {
   await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true } });
   assert.equal(outbox.length, 1);
   assert.deepEqual(outbox[0].to, ['sam@example.com']);
+  // An address saved before confirmation existed is not used.
+  await store.updateStation(sam.id, { delivery_email: 'legacy@example.com' });
+  assert.equal((await call('GET', '/api/me', { token: station })).data.station.delivery_email, null);
   outbox.length = 0;
   const change = await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } });
   assert.equal(change.status, 200);
@@ -201,21 +228,41 @@ test('approval emails the station; publishing emails once', async () => {
   assert.equal(change.data.station.delivery_email, null, 'not used until confirmed');
   assert.equal(change.data.station.delivery_email_pending, 'traffic@example.com');
   assert.deepEqual(outbox[0].to, ['traffic@example.com']);
-  const first = outbox[0].text.match(/#delivery=(\S+)/)[1];
-  // Changing it again replaces the pending address; the first link stops working.
+  const link = (i) => outbox[i].text.match(/#delivery=(\S+)/)[1];
+  const first = link(0);
+  // Saving the same pending address again right away does not send another email.
+  assert.equal((await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } })).data.confirm_sent, false);
+  assert.equal(outbox.length, 1);
+  // Changing it replaces the pending address; switching back sends a new link, and the
+  // first link never works again.
   await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'wrong@example.com' } });
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: first } })).status, 400);
   await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } });
   assert.equal(outbox.length, 3);
-  const latest = outbox[2].text.match(/#delivery=(\S+)/)[1];
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: first } })).status, 400, 'an old link does not come back to life');
+  // Ten minutes later the station can ask for the email again.
+  await store.updateStation(sam.id, { delivery_sent_at: new Date(Date.now() - 11 * 60 * 1000).toISOString() });
+  assert.equal((await call('PATCH', '/api/me', { token: station, body: { delivery_email: 'traffic@example.com' } })).data.confirm_sent, true);
+  assert.equal(outbox.length, 4);
   assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: 'x.y' } })).status, 400);
   assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: station } })).status, 400, 'a session token is not a confirmation');
-  const ok = await call('POST', '/api/delivery-email/confirm', { body: { token: latest } });
+  const ok = await call('POST', '/api/delivery-email/confirm', { body: { token: link(3) } });
   assert.equal(ok.status, 200);
   assert.equal(ok.data.call_letters, 'KXYZ');
-  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: first } })).status, 400, 'used links do not work again');
+  assert.equal((await call('POST', '/api/delivery-email/confirm', { body: { token: link(3) } })).status, 400, 'used links do not work again');
   const me = (await call('GET', '/api/me', { token: station })).data.station;
   assert.equal(me.delivery_email, 'traffic@example.com');
   assert.equal(me.delivery_email_pending, null);
+  // If the confirmation cannot be sent, the other settings in the same save still stick.
+  outbox.fail = true;
+  const lost = await call('PATCH', '/api/me', { token: station, body: { auto_delivery: false, delivery_email: 'new@example.com' } });
+  outbox.fail = false;
+  assert.equal(lost.status, 502);
+  const after = (await call('GET', '/api/me', { token: station })).data.station;
+  assert.equal(after.auto_delivery, false);
+  assert.equal(after.delivery_email, 'traffic@example.com');
+  assert.equal(after.delivery_email_pending, null);
+  await call('PATCH', '/api/me', { token: station, body: { auto_delivery: true } });
   outbox.length = 0;
   const pub = await call('POST', '/api/admin/shows/101/publish', { token: admin });
   assert.equal(pub.status, 200);
@@ -224,19 +271,30 @@ test('approval emails the station; publishing emails once', async () => {
   assert.match(outbox[0].subject, /Show 101/);
   await call('POST', '/api/admin/shows/101/publish', { token: admin });
   assert.equal(outbox.length, 1, 'publishing again does not email again');
-  outbox.fail = true;
-  const failed = await call('POST', '/api/admin/shows/102/publish', { token: admin });
-  outbox.fail = false;
-  assert.equal(failed.status, 200);
-  assert.equal(failed.data.show.status, 'published');
-  assert.equal(failed.data.emailed, 0);
-  assert.equal(failed.data.mail_failed, true, 'the page is told the email did not go out');
   assert.equal(pub.data.mail_failed, false);
+  // A second station, so one bad address can fail while the other goes out.
+  await call('POST', '/api/register', { body: { email: 'lee@example.com', password: 'password1', call_letters: 'wlee', market: 'Joliet' } });
+  const lee = (await call('GET', '/api/admin/stations', { token: admin })).data.stations.find((s) => s.email === 'lee@example.com');
+  await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: true } });
+  // Back to an unconfirmed old-style address: notices must go to the login email instead.
+  await store.updateStation(sam.id, { delivery_email: 'legacy@example.com', delivery_email_ok: false });
+  outbox.length = 0;
+  outbox.fail = ['sam@example.com'];
+  const partial = await call('POST', '/api/admin/shows/102/publish', { token: admin });
+  outbox.fail = false;
+  assert.equal(partial.status, 200);
+  assert.equal(partial.data.show.status, 'published');
+  assert.equal(partial.data.emailed, 1);
+  assert.equal(partial.data.mail_failed, true, 'the page is told the email did not reach everyone');
+  assert.deepEqual(partial.data.failed, ['sam@example.com'], 'only the failed address, and never the unconfirmed one');
+  assert.deepEqual(outbox.map((m) => m.to), [['lee@example.com']]);
+  await store.updateStation(sam.id, { delivery_email: 'traffic@example.com', delivery_email_ok: true });
+  await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: false } });
 });
 
 test('stations see published shows only, with numbered file names', async () => {
   const list = await call('GET', '/api/shows', { token: station });
-  assert.deepEqual(list.data.shows.map((s) => s.number), [101, 102]);
+  assert.deepEqual(list.data.shows.map((s) => s.number), [101, 102], 'drafts 103 and 500 are hidden');
   assert.equal(list.data.on_air, 101);
   assert.equal(list.data.shows[0].breaks[0].file_name, 'ALT101-01.mp3');
   assert.equal(list.data.shows[0].total_seconds, 8 * 120 + 36);
@@ -255,6 +313,8 @@ test('downloads need a fresh download token, sent in the body', async () => {
   assert.deepEqual(f.data, mp3(3));
   assert.equal((await download('/api/shows/103/breaks/1/file', t)).status, 404, 'drafts are hidden');
   assert.equal((await download('/api/shows/103/zip', t)).status, 404);
+  const big = await call('POST', '/api/shows/101/breaks/3/file', { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, form: 't=' + 'x'.repeat(10000) });
+  assert.equal(big.status, 413, 'an oversized form is the caller\'s problem, not a 500');
   const zip = await download('/api/shows/102/zip', t);
   assert.equal(zip.status, 200);
   assert.equal(zip.data.subarray(0, 2).toString(), 'PK');

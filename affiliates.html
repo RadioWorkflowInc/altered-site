@@ -113,12 +113,20 @@ img{max-width:100%}
   var setup = location.hash === '#setup';
 
   if (delivery) {
-    // Confirming a station's delivery address. Works without logging in.
-    history.replaceState(null, '', location.pathname);
-    A.msg($('login-msg'), 'info', 'Confirming the address...');
-    A.api('POST', '/api/delivery-email/confirm', { token: delivery })
-      .then(function (d) { A.msg($('login-msg'), 'ok', 'Confirmed. Altered show notices for ' + d.call_letters + ' will come to this address.'); })
-      .catch(function (x) { A.msg($('login-msg'), 'err', A.err(x)); });
+    // Confirming a station's delivery address. Works without logging in. It waits for a
+    // press so that mail scanners which open links cannot confirm on their own.
+    A.msg($('login-msg'), 'info', 'A station asked for Altered show notices to go to your email address.');
+    var yes = A.el('button', { class: 'p-btn navy wide', type: 'button', text: 'Confirm This Address' });
+    $('login-msg').insertAdjacentElement('afterend', yes);
+    yes.addEventListener('click', async function () {
+      yes.disabled = true;
+      try {
+        var d = await A.api('POST', '/api/delivery-email/confirm', { token: delivery });
+        history.replaceState(null, '', location.pathname);
+        yes.remove();
+        A.msg($('login-msg'), 'ok', 'Confirmed. Altered show notices for ' + d.call_letters + ' will come to this address.');
+      } catch (x) { yes.disabled = false; A.msg($('login-msg'), 'err', A.err(x)); }
+    });
   } else if (reset) {
     $('login-form').classList.add('p-hide');
     $('newpass-form').classList.remove('p-hide');

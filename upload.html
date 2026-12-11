@@ -256,19 +256,28 @@ img{max-width:100%}
       var saved = shows.filter(function (s) { return s.number === num; })[0];
       if (saved) open(saved);
       if (!publish) say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
-      else if (result.mail_failed) { say('err', 'Show ' + num + ' is published, but the email to stations did not go out. Use the button below to send it yourself.'); notify(saved); }
+      else if (result.mail_failed) { say('err', 'Show ' + num + ' is published. ' + (result.emailed ? result.emailed + ' emailed, but ' : '') + result.failed.length + (result.failed.length === 1 ? ' station' : ' stations') + ' could not be emailed. Use the button below to send it to them yourself.'); notify(saved, result.failed); }
       else if (result.emailed) say('ok', 'Show ' + num + ' is published and ' + result.emailed + (result.emailed === 1 ? ' station was' : ' stations were') + ' emailed.');
       else { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); if (!result.mail_enabled) notify(saved); }
     } catch (e) {
       say('err', A.err(e));
+      // Refresh the show list and the next free number, keeping what was typed and picked,
+      // so saving again works (a 409 means another window took this number).
+      try { await reload(); } catch (x) {}
+      if (editing) editing = shows.filter(function (s) { return s.number === editing.number; })[0] || editing;
+      else {
+        $('f-num').value = nextNum; hint();
+        Object.keys(picked).forEach(function (k) { $('b-s' + k).textContent = picked[k].file.name + ' · will be saved as ' + A.fileName(nextNum, +k); });
+      }
     }
     $('save-draft').disabled = $('publish').disabled = false;
   }
 
   // Fallback while automatic email is not turned on: one press opens a ready-to-send email.
-  function notify(s) {
+  // `only`: just these addresses (the ones the automatic email could not reach).
+  function notify(s, only) {
     if (!s) return;
-    var to = stations.filter(function (x) { return x.approved && x.auto_delivery && !x.is_admin; }).map(function (x) { return x.delivery_email || x.email; });
+    var to = only && only.length ? only : stations.filter(function (x) { return x.approved && x.auto_delivery && !x.is_admin; }).map(function (x) { return x.delivery_email || x.email; });
     if (!to.length) return;
     var subject = 'Altered Show ' + s.number + ' is ready (airs ' + A.dateShort(s.air_date) + ')';
     var body = 'Altered Show ' + s.number + ', "' + s.title + '", is posted and ready to download.\n\n' +

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import archiver from 'archiver';
@@ -26,10 +27,15 @@ function longDate(iso) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(iso + 'T12:00:00Z'));
 }
 
+// Where show notices go: the delivery address only once it has been confirmed.
+// (Addresses saved before confirmation existed have no delivery_email_ok and are ignored.)
+const deliveryTo = (s) => (s.delivery_email_ok && s.delivery_email) || s.email;
+const confirmedDelivery = (s) => (s.delivery_email_ok && s.delivery_email) || null;
+
 function publicStation(s) {
   return {
     id: s.id, email: s.email, call_letters: s.call_letters, market: s.market, format: s.format,
-    contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: s.delivery_email || null, delivery_email_pending: s.delivery_email_pending || null,
+    contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: confirmedDelivery(s), delivery_email_pending: s.delivery_email_pending || null,
     approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at
   };
 }
@@ -49,25 +55,41 @@ function onAir(shows) {
     .sort((a, b) => (a.air_date < b.air_date ? 1 : -1))[0] || null;
 }
 
+// Who the limiter counts. One IPv6 customer normally holds a whole /64, so those
+// addresses count as one; IPv4 (and IPv4 mapped into IPv6) count per address.
+export function clientKey(ip) {
+  ip = String(ip || '').replace(/%.*$/, '');
+  if (!ip.includes(':') || /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) return ip;
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = ip.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
+
 // Small in-memory limiter. Per instance, which is enough to blunt password guessing.
-// One limiter per route, keyed on the caller's address only, so other spellings of
-// the same path (case, trailing slash) share one count.
-// When the table grows past maxKeys, only expired entries are dropped: live counts
-// are never reset, so flooding the table cannot wipe anyone's count.
-export function limiter(max, windowMs, { maxKeys = 5000, now: clock = Date.now } = {}) {
-  const hits = new Map();
+// One limiter per route, keyed on the caller only, so other spellings of the same
+// path (case, trailing slash) share one count.
+// When the table grows past maxKeys, expired entries are swept first; only if it is
+// still too big are the least recently seen callers dropped. Live counts are never
+// wiped wholesale, and memory stays bounded.
+export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now } = {}) {
+  const hits = new Map(); // insertion order = least recently seen first
   let lastPrune = 0;
   const prune = (now) => {
     for (const [key, list] of hits) if (now - list[list.length - 1] >= windowMs) hits.delete(key);
     lastPrune = now;
   };
   const mw = (req, res, next) => {
-    const key = String(req.ip || ''), now = clock();
+    const key = clientKey(req.ip), now = clock();
     const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    hits.delete(key); // re-insert so this caller becomes the most recently seen
     if (list.length >= max) { hits.set(key, list); return res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' }); }
     list.push(now); hits.set(key, list);
-    // Sweep at most once a second so a full table does not cost a scan on every request.
-    if (hits.size > maxKeys && now - lastPrune >= 1000) prune(now);
+    if (hits.size > maxKeys) {
+      // Sweep at most once a second so a full table does not cost a scan on every request.
+      if (now - lastPrune >= 1000) prune(now);
+      for (const k of hits.keys()) { if (hits.size <= maxKeys) break; hits.delete(k); }
+    }
     next();
   };
   mw.size = () => hits.size;
@@ -213,8 +235,18 @@ export function createApp({ store, files }) {
     }
     if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
     if (password.length < 8 || password.length > 200) return bad(res, 400, 'Choose a password of 8 characters or more.');
+    // Only one setup may run, even across instances: the store hands out this marker once.
+    if (!(await store.claim('admin_bootstrap'))) {
+      await alert('refused: setup already ran');
+      return bad(res, 409, 'The show team login is already set up. Log in, or reset its password.');
+    }
     const id = stationId(email);
-    const created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString() });
+    let created = false;
+    try {
+      created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString() });
+    } finally {
+      if (!created) await store.release('admin_bootstrap');
+    }
     if (!created) {
       await alert('refused: that email already has a station login');
       return bad(res, 409, 'That email already has a station login. Use a different email for the show team.');
@@ -229,35 +261,46 @@ export function createApp({ store, files }) {
 
   // A new delivery address only takes effect once someone at that address confirms it,
   // so a station cannot point the show notices at a third party.
-  app.patch('/api/me', limiter(20, 15 * 60 * 1000), auth, wrap(async (req, res) => {
+  app.patch('/api/me', auth, limiter(20, 15 * 60 * 1000), wrap(async (req, res) => {
     const b = req.body || {}, patch = {}, s = req.station;
-    let confirm_sent = false;
+    const done = (extra = {}) => res.json({ station: publicStation({ ...s, ...patch }), confirm_sent: false, ...extra });
+    const save = async () => { if (Object.keys(patch).length) await store.updateStation(s.id, patch); };
     if (typeof b.auto_delivery === 'boolean') patch.auto_delivery = b.auto_delivery;
-    if ('delivery_email' in b) {
-      const e = str(b.delivery_email, 254).toLowerCase();
-      if (e && !isEmail(e)) return bad(res, 400, 'Enter a valid email address.');
-      if (!e || e === s.email) { patch.delivery_email = null; patch.delivery_email_pending = null; }
-      else if (e === s.delivery_email) patch.delivery_email_pending = null;
-      else if (e !== s.delivery_email_pending) {
-        if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
-        const t = sign({ sub: s.id, p: 'delivery', e }, VERIFY_TTL);
-        const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
-          text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
-        if (sent === null) return bad(res, 503, 'Changing the delivery email needs email to be turned on. Email info@alteredradio.com and we will change it for you.');
-        if (!sent) return bad(res, 502, 'We could not send the confirmation email. Check the address and try again.');
-        patch.delivery_email_pending = e; confirm_sent = true;
-      }
+    if (!('delivery_email' in b)) { await save(); return done(); }
+    const e = str(b.delivery_email, 254).toLowerCase();
+    if (e && !isEmail(e)) return bad(res, 400, 'Enter a valid email address.');
+    const clearPending = { delivery_email_pending: null, delivery_nonce: null, delivery_sent_at: null };
+    if (!e || e === s.email) Object.assign(patch, { delivery_email: null, delivery_email_ok: false }, clearPending);
+    else if (e === confirmedDelivery(s)) Object.assign(patch, clearPending);
+    if (!e || e === s.email || e === confirmedDelivery(s)) { await save(); return done(); }
+    // A new address: email it a confirmation link. Saving the same pending address again
+    // sends a fresh link, but not more than once every ten minutes.
+    if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
+    if (e === s.delivery_email_pending && Date.now() - Date.parse(s.delivery_sent_at || 0) < 10 * 60 * 1000) { await save(); return done(); }
+    const nonce = crypto.randomBytes(12).toString('base64url');
+    const t = sign({ sub: s.id, p: 'delivery', e, n: nonce }, VERIFY_TTL);
+    const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
+      text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
+    if (!sent) {
+      await save(); // keep the other settings even though the address did not change
+      return sent === null
+        ? bad(res, 503, 'Changing the delivery email needs email to be turned on. Email info@alteredradio.com and we will change it for you.')
+        : bad(res, 502, 'We could not send the confirmation email. Check the address and try again.');
     }
-    if (Object.keys(patch).length) await store.updateStation(s.id, patch);
-    res.json({ station: publicStation({ ...s, ...patch }), confirm_sent });
+    Object.assign(patch, { delivery_email_pending: e, delivery_nonce: nonce, delivery_sent_at: new Date().toISOString() });
+    await save();
+    done({ confirm_sent: true });
   }));
 
   // The link from the confirmation email. No login needed: the signed token is the proof.
+  // Each link carries a one-time value, so an old link never works again.
   app.post('/api/delivery-email/confirm', limiter(20, 15 * 60 * 1000), wrap(async (req, res) => {
     const data = verify(String((req.body || {}).token || ''), 'delivery');
     const s = data ? await store.getStation(data.sub) : null;
-    if (!s || !data.e || s.delivery_email_pending !== data.e) return bad(res, 400, 'This confirmation link has expired or was replaced. Ask the station to save the address again.');
-    await store.updateStation(s.id, { delivery_email: data.e, delivery_email_pending: null });
+    if (!s || !data.e || !data.n || s.delivery_email_pending !== data.e || s.delivery_nonce !== data.n) {
+      return bad(res, 400, 'This confirmation link has expired or was replaced. Ask the station to save the address again.');
+    }
+    await store.updateStation(s.id, { delivery_email: data.e, delivery_email_ok: true, delivery_email_pending: null, delivery_nonce: null, delivery_sent_at: null });
     res.json({ ok: true, call_letters: s.call_letters });
   }));
 
@@ -332,8 +375,8 @@ export function createApp({ store, files }) {
     const num = parseInt(req.params.number, 10), b = req.body || {};
     if (!Number.isInteger(num) || num < 1 || num > 999999) return bad(res, 400, 'Bad show number.');
     if (b.air_date && !isDate(b.air_date)) return bad(res, 400, 'Bad air date.');
-    const existing = await store.getShow(num);
-    if (existing && b.create === true) return bad(res, 409, `Show ${num} was already saved, maybe from another window. Reload the page to get the next free number.`);
+    const create = b.create === true;
+    const existing = create ? null : await store.getShow(num);
     const show = existing || { number: num, status: 'draft', breaks: [], created_at: new Date().toISOString() };
     show.title = str(b.title, 160); show.air_date = b.air_date || null; show.summary = str(b.summary, 1200);
     for (const row of Array.isArray(b.breaks) ? b.breaks : []) {
@@ -344,7 +387,9 @@ export function createApp({ store, files }) {
       br.title = str(row.title, 160);
     }
     if (b.status === 'draft') show.status = 'draft';
-    await store.putShow(num, show);
+    if (create) {
+      if (!(await store.createShow(num, show))) return bad(res, 409, `Show ${num} was already saved, maybe from another window. Nothing was changed. Save again to use the next free number.`);
+    } else await store.putShow(num, show);
     res.json({ show: publicShow(show) });
   }));
 
@@ -388,25 +433,30 @@ export function createApp({ store, files }) {
     const first = show.status !== 'published' && !show.notified_at;
     show.status = 'published';
     if (!show.published_at) show.published_at = new Date().toISOString();
-    let emailed = 0, mail_failed = false;
+    let emailed = 0;
+    const failed = [];
     // Automatic delivery notice: once per show, to approved stations that asked for it.
+    // Sent one station at a time so a single bad address does not count as a failure for all.
     if (first || (req.body || {}).notify === true) {
-      const to = (await store.listStations()).filter((s) => s.approved && s.auto_delivery && !s.is_admin).map((s) => s.delivery_email || s.email);
-      if (to.length) {
-        const sent = await sendMail({ to, subject: `Altered Show ${num} is ready (airs ${longDate(show.air_date)})`,
-          text: `Altered Show ${num}, "${show.title}", is posted and ready to download.\n\nAirs: ${longDate(show.air_date)}\nFiles: ${fileName(num, 1)} to ${fileName(num, 8)}\n\nLog in and download: ${config.siteUrl}/affiliates.html\n\nFletcher Ford\nAltered with Fletcher Ford` });
-        if (sent) { emailed = to.length; show.notified_at = new Date().toISOString(); }
-        else if (sent === false) mail_failed = true; // null means email is off, which the page already handles
+      const to = [...new Set((await store.listStations()).filter((s) => s.approved && s.auto_delivery && !s.is_admin).map(deliveryTo))];
+      const subject = `Altered Show ${num} is ready (airs ${longDate(show.air_date)})`;
+      const text = `Altered Show ${num}, "${show.title}", is posted and ready to download.\n\nAirs: ${longDate(show.air_date)}\nFiles: ${fileName(num, 1)} to ${fileName(num, 8)}\n\nLog in and download: ${config.siteUrl}/affiliates.html\n\nFletcher Ford\nAltered with Fletcher Ford`;
+      for (const rcpt of to) {
+        const sent = await sendMail({ to: rcpt, subject, text });
+        if (sent) emailed++;
+        else if (sent === false) failed.push(rcpt); // null means email is off, which the page already handles
       }
+      if (emailed) show.notified_at = new Date().toISOString();
     }
     await store.putShow(num, show);
-    res.json({ show: publicShow(show), emailed, mail_failed, mail_enabled: mailEnabled() });
+    res.json({ show: publicShow(show), emailed, mail_failed: failed.length > 0, failed, mail_enabled: mailEnabled() });
   }));
 
   app.use('/api', (req, res) => bad(res, 404, 'Not found.'));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
-    if (err && err.type === 'entity.parse.failed') return bad(res, 400, 'Bad request.');
+    // Body parser problems (bad JSON, too large) are the caller's fault, not ours.
+    if (err && typeof err.type === 'string' && err.type.startsWith('entity.') && err.status >= 400 && err.status < 500) return bad(res, err.status, 'Bad request.');
     console.error(JSON.stringify({ msg: 'request failed', path: req.path, error: String(err && err.stack || err) }));
     if (!res.headersSent) bad(res, 500, 'Something went wrong on our side. Try again.');
   });
