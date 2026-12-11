@@ -110,6 +110,7 @@ img{max-width:100%}
   }
   var reset = (location.hash.match(/^#reset=(.+)$/) || [])[1];
   var delivery = (location.hash.match(/^#delivery=(.+)$/) || [])[1];
+  var confirmEmail = (location.hash.match(/^#confirm=(.+)$/) || [])[1];
   var setup = location.hash === '#setup';
 
   if (delivery) {
@@ -126,6 +127,20 @@ img{max-width:100%}
         yes.remove();
         A.msg($('login-msg'), 'ok', 'Confirmed. Altered show notices for ' + d.call_letters + ' will come to this address.');
       } catch (x) { yes.disabled = false; A.msg($('login-msg'), 'err', A.err(x)); }
+    });
+  } else if (confirmEmail) {
+    // Confirming the email on a new station request. Also waits for a press, like above.
+    A.msg($('login-msg'), 'info', 'Confirm this is your email address so the show team can approve your station.');
+    var ok = A.el('button', { class: 'p-btn navy wide', type: 'button', text: 'Confirm My Email' });
+    $('login-msg').insertAdjacentElement('afterend', ok);
+    ok.addEventListener('click', async function () {
+      ok.disabled = true;
+      try {
+        var c = await A.api('POST', '/api/register/confirm', { token: confirmEmail });
+        history.replaceState(null, '', location.pathname);
+        ok.remove();
+        A.msg($('login-msg'), 'ok', 'Confirmed. The show team has the request for ' + c.call_letters + ' and will email you when your login is on.');
+      } catch (x) { ok.disabled = false; A.msg($('login-msg'), 'err', A.err(x)); }
     });
   } else if (reset) {
     $('login-form').classList.add('p-hide');
@@ -172,13 +187,15 @@ img{max-width:100%}
     e.preventDefault();
     A.msg($('request-msg'), 'info', 'Sending your request...');
     try {
-      await A.api('POST', '/api/register', {
+      var r = await A.api('POST', '/api/register', {
         email: $('r-email').value.trim(), password: $('r-pass').value,
         call_letters: $('r-call').value.trim(), market: $('r-market').value.trim(), format: $('r-format').value,
         contact_name: $('r-name').value.trim(), auto_delivery: $('r-auto').checked
       });
       $('request-form').reset();
-      A.msg($('request-msg'), 'ok', 'Request received. We will email you as soon as your market is confirmed and your login is on.');
+      A.msg($('request-msg'), 'ok', r && r.confirm_sent
+        ? 'Almost done: we emailed you a link. Press it to confirm your address, then we will email you as soon as your market is confirmed and your login is on.'
+        : 'Request received. We will email you as soon as your market is confirmed and your login is on.');
     } catch (x) { A.msg($('request-msg'), 'err', A.err(x)); }
   });
 })();
