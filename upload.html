@@ -178,15 +178,24 @@ img{max-width:100%}
       var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : 'Approve' });
       btn.addEventListener('click', async function () {
         btn.disabled = true;
+        if (!s.approved && !s.email_verified && !window.confirm(s.email + ' has not been confirmed by email. Approve anyway?')) return;
         try { await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), { approved: !s.approved }); await reload(); }
         catch (e) { btn.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
+      });
+      var del = el('button', { class: 'p-btn small ghost', type: 'button', text: s.approved ? 'Delete' : 'Decline' });
+      del.addEventListener('click', async function () {
+        if (!window.confirm('Delete the login for ' + (s.call_letters || 'this station') + ' (' + s.email + ')? This cannot be undone.')) return;
+        del.disabled = true;
+        try { await A.api('DELETE', '/api/admin/stations/' + encodeURIComponent(s.id)); await reload(); }
+        catch (e) { del.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
       });
       box.appendChild(el('li', {}, [
         el('span', { class: 'p-grow' }, [
           el('b', { text: (s.call_letters || 'Station') + (s.market ? ' · ' + s.market : '') }),
           el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') })
         ]),
-        btn
+        s.email_verified ? null : el('span', { class: 'p-tag', title: 'Nobody has proved they can read this email address. Check with the station before approving.', text: 'Unverified' }),
+        btn, del
       ]));
     });
   }

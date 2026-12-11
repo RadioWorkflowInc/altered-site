@@ -18,6 +18,8 @@ const { createApp, limiter, clientKey } = await import('../src/app.js');
 const { makeStore } = await import('../src/store.js');
 const { makeFiles } = await import('../src/files.js');
 const { outbox } = await import('../src/mail.js');
+const { config } = await import('../src/config.js');
+const { Readable } = await import('node:stream');
 
 const store = await makeStore();
 const app = createApp({ store, files: await makeFiles() });
@@ -37,9 +39,26 @@ async function call(method, url, { token, body, form, headers: extra, at = base 
 const download = (url, t) => call('POST', url, { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, form: t == null ? undefined : new URLSearchParams({ t }) });
 // A second app with its own data and rate limits, for tests that must start clean.
 async function freshApp() {
-  const srv = createApp({ store: await makeStore(), files: await makeFiles() }).listen(0);
+  return (await freshSetup()).at;
+}
+async function freshSetup({ store: st, files: fl } = {}) {
+  st = st || await makeStore();
+  const srv = createApp({ store: st, files: fl || await makeFiles() }).listen(0);
   test.after(() => srv.close());
-  return `http://127.0.0.1:${srv.address().port}`;
+  return { at: `http://127.0.0.1:${srv.address().port}`, store: st };
+}
+// A fresh app with an admin login, and a helper that sets up a station login.
+async function freshWithAdmin(opts) {
+  const f = await freshSetup(opts);
+  f.admin = (await call('POST', '/api/admin/bootstrap', { at: f.at, body: { email: 'boss@example.com', password: 'password1', key: 'test-setup-key' } })).data.token;
+  f.station = async (email, { approve = false } = {}) => {
+    assert.equal((await call('POST', '/api/register', { at: f.at, body: { email, password: 'password1', call_letters: 'wtst', market: 'Aurora' } })).status, 201);
+    const id = (await call('GET', '/api/admin/stations', { at: f.at, token: f.admin })).data.stations.find((s) => s.email === email).id;
+    if (approve) await call('PATCH', '/api/admin/stations/' + id, { at: f.at, token: f.admin, body: { approved: true } });
+    const token = (await call('POST', '/api/login', { at: f.at, body: { email, password: 'password1' } })).data.token;
+    return { id, token };
+  };
+  return f;
 }
 const mp3 = (n) => Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200, n)]);
 function fileForm(n, buf = mp3(n)) {
@@ -326,6 +345,136 @@ test('the public site sees only the show on the air', async () => {
   assert.equal(cur.data.number, 101);
   assert.equal(cur.data.breaks.length, 8);
   assert.equal('file_name' in cur.data.breaks[0], false);
+  assert.equal(cur.headers.get('cache-control'), 'public, max-age=30');
+  // Saving a show drops the kept copy, so an edit shows up at once.
+  await call('PUT', '/api/admin/shows/101', { token: admin, body: { title: 'Plan Changed', air_date: day(-2), summary: 'Sum' } });
+  assert.equal((await call('GET', '/api/current-show')).data.title, 'Plan Changed');
+});
+
+test('the current show is loaded once a minute at most, and rate limited', async () => {
+  const st = await makeStore();
+  let loads = 0;
+  const listShows = st.listShows.bind(st);
+  st.listShows = async () => { loads++; await new Promise((r) => setTimeout(r, 20)); return listShows(); };
+  await st.putShow(7, { number: 7, title: 'On now', status: 'published', air_date: day(-1), breaks: [] });
+  const { at } = await freshSetup({ store: st });
+  const first = await Promise.all(Array.from({ length: 5 }, () => call('GET', '/api/current-show', { at })));
+  assert.deepEqual(first.map((r) => r.data.number), [7, 7, 7, 7, 7]);
+  assert.equal(loads, 1, 'callers that arrive together share one load');
+  for (let i = 5; i < 60; i++) assert.equal((await call('GET', '/api/current-show', { at })).status, 200);
+  assert.equal(loads, 1, 'later callers get the kept copy');
+  assert.equal((await call('GET', '/api/current-show', { at })).status, 429, '60 a minute per address');
+});
+
+test('a new request is shown to the show team only once its email is confirmed', async () => {
+  const f = await freshWithAdmin();
+  const before = config.notifyEmail;
+  config.notifyEmail = 'team@example.com';
+  test.after(() => { config.notifyEmail = before; });
+  outbox.length = 0;
+  const reg = await call('POST', '/api/register', { at: f.at, body: { email: 'new@example.com', password: 'password1', call_letters: 'wnew', market: 'Rockford' } });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.confirm_sent, true);
+  assert.deepEqual(outbox.map((m) => m.to), [['new@example.com']], 'only the station is emailed, not the team');
+  const link = outbox[0].text.match(/#confirm=(\S+)/)[1];
+  const list = async () => (await call('GET', '/api/admin/stations', { at: f.at, token: f.admin })).data.stations;
+  const row = (await list()).find((s) => s.email === 'new@example.com');
+  assert.equal(row.email_verified, false);
+  assert.equal((await list()).find((s) => s.is_admin).email_verified, false);
+  assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: 'x.y' } })).status, 400);
+  assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: f.admin } })).status, 400, 'a session token is not a confirmation');
+  outbox.length = 0;
+  const ok = await call('POST', '/api/register/confirm', { at: f.at, body: { token: link } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.call_letters, 'WNEW');
+  assert.deepEqual(outbox.map((m) => m.to), [['team@example.com']]);
+  assert.doesNotMatch(outbox[0].subject, /unverified/);
+  assert.match(outbox[0].text, /new@example\.com/);
+  assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, true);
+  assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: link } })).status, 200);
+  assert.equal(outbox.length, 1, 'confirming again does not tell the team again');
+  // If the confirmation cannot be sent, the team is told now, marked unverified.
+  outbox.length = 0;
+  outbox.fail = ['bounce@example.com'];
+  const lost = await call('POST', '/api/register', { at: f.at, body: { email: 'bounce@example.com', password: 'password1', call_letters: 'wbnc', market: 'Elgin' } });
+  outbox.fail = false;
+  assert.equal(lost.status, 201);
+  assert.equal(lost.data.confirm_sent, false);
+  assert.deepEqual(outbox.map((m) => m.to), [['team@example.com']]);
+  assert.match(outbox[0].subject, /\(email unverified\)/);
+  // Deleting a login ends it; a link from before does not confirm a new login at that address.
+  const old = (await list()).find((s) => s.email === 'new@example.com');
+  const session = (await call('POST', '/api/login', { at: f.at, body: { email: 'new@example.com', password: 'password1' } })).data.token;
+  assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: session })).status, 403, 'stations cannot delete');
+  assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: f.admin })).status, 200);
+  assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: f.admin })).status, 404);
+  assert.equal((await call('DELETE', '/api/admin/stations/' + (await list()).find((s) => s.is_admin).id, { at: f.at, token: f.admin })).status, 400, 'not the show team login');
+  assert.equal((await call('GET', '/api/me', { at: f.at, token: session })).status, 401);
+  assert.equal((await call('POST', '/api/login', { at: f.at, body: { email: 'new@example.com', password: 'password1' } })).status, 401);
+  assert.equal((await call('POST', '/api/register', { at: f.at, body: { email: 'new@example.com', password: 'password2', call_letters: 'wnew', market: 'Rockford' } })).status, 201);
+  assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: link } })).status, 400);
+  assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, false);
+});
+
+test('ten wrong passwords lock a login for 15 minutes, whatever address they come from', async () => {
+  const f = await freshWithAdmin();
+  const { id } = await f.station('pat@example.com');
+  const from = (i) => ({ 'X-Forwarded-For': `198.51.100.${i}` });
+  const login = (password, i, email = 'pat@example.com') => call('POST', '/api/login', { at: f.at, headers: from(i), body: { email, password } });
+  assert.equal((await login('wrong-pass', 0)).status, 401);
+  assert.equal((await login('password1', 0)).status, 200, 'a right password clears the count');
+  for (let i = 1; i <= 10; i++) assert.equal((await login('wrong-pass', i)).status, 401);
+  assert.equal((await login('password1', 11)).status, 429, 'locked even with the right password');
+  assert.equal((await login('wrong-pass', 12)).status, 401, 'a guesser is not told about the lock');
+  for (let i = 1; i <= 11; i++) assert.equal((await login('wrong-pass', 20 + i, 'nobody@example.com')).status, 401);
+  await f.store.updateStation(id, { login_locked_until: new Date(Date.now() - 1000).toISOString() });
+  assert.equal((await login('password1', 40)).status, 200, 'the lock ends');
+});
+
+test('a station gets at most five delivery confirmation emails a day', async () => {
+  const f = await freshWithAdmin();
+  const { id, token } = await f.station('ops@example.com', { approve: true });
+  outbox.length = 0;
+  for (let i = 1; i <= 5; i++) {
+    const r = await call('PATCH', '/api/me', { at: f.at, token, body: { delivery_email: `a${i}@example.com` } });
+    assert.equal(r.data.confirm_sent, true, `email ${i} is sent`);
+  }
+  const over = await call('PATCH', '/api/me', { at: f.at, token, body: { auto_delivery: false, delivery_email: 'a6@example.com' } });
+  assert.equal(over.status, 429);
+  assert.equal(outbox.length, 5);
+  const me = (await call('GET', '/api/me', { at: f.at, token })).data.station;
+  assert.equal(me.auto_delivery, false, 'other settings in the same save still stick');
+  assert.equal(me.delivery_email_pending, 'a5@example.com');
+  await f.store.updateStation(id, { delivery_sends_since: new Date(Date.now() - 25 * 3600 * 1000).toISOString() });
+  assert.equal((await call('PATCH', '/api/me', { at: f.at, token, body: { delivery_email: 'a6@example.com' } })).data.confirm_sent, true, 'a day later it works again');
+});
+
+test('a download that stops half way closes the file reads', async () => {
+  const opened = [];
+  const files = {
+    save: async () => {}, size: async () => 1e9,
+    read: () => { const r = new Readable({ read() { this.push(Buffer.alloc(16384, 1)); } }); opened.push(r); return r; }
+  };
+  const st = await makeStore();
+  await st.putShow(9, { number: 9, title: 'Long', status: 'published', air_date: day(-1), breaks: [1, 2, 3].map((n) => ({ n, title: '', seconds: 1, has_file: true })) });
+  const f = await freshWithAdmin({ store: st, files });
+  const quit = async (url) => {
+    opened.length = 0;
+    const t = (await call('POST', '/api/download-token', { at: f.at, token: f.admin })).data.t;
+    const ctl = new AbortController();
+    const r = await fetch(f.at + url, { method: 'POST', body: new URLSearchParams({ t }), signal: ctl.signal });
+    assert.equal(r.status, 200);
+    await r.body.getReader().read();
+    ctl.abort();
+    for (let i = 0; i < 100 && !opened.every((s) => s.destroyed); i++) await new Promise((res) => setTimeout(res, 20));
+    return opened;
+  };
+  const one = await quit('/api/shows/9/breaks/1/file');
+  assert.equal(one.length, 1);
+  assert.ok(one[0].destroyed, 'the single file read is closed');
+  const all = await quit('/api/shows/9/zip');
+  assert.equal(all.length, 3);
+  assert.ok(all.every((s) => s.destroyed), 'every ZIP source is closed, read or not');
 });
 
 test('removing access and resetting a password end old logins', async () => {

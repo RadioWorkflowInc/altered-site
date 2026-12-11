@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream';
 import express from 'express';
 import multer from 'multer';
 import archiver from 'archiver';
@@ -10,6 +11,10 @@ const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
 const RESET_TTL = 60 * 60;
 const VERIFY_TTL = 3 * 24 * 3600;
+const REGISTER_TTL = 14 * 24 * 3600;
+const CURRENT_TTL_MS = 60 * 1000; // how long the public current show is kept in memory
+const LOGIN_MAX_FAILS = 10, LOGIN_LOCK_MS = 15 * 60 * 1000; // per account, on top of the per-address limiter
+const DELIVERY_MAX_SENDS = 5, DELIVERY_WINDOW_MS = 24 * 3600 * 1000; // confirmation emails per station
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // Cloud Run caps a request at 32 MB
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -36,7 +41,10 @@ function publicStation(s) {
   return {
     id: s.id, email: s.email, call_letters: s.call_letters, market: s.market, format: s.format,
     contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: confirmedDelivery(s), delivery_email_pending: s.delivery_email_pending || null,
-    approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at
+    approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at,
+    // Only true once someone at the login address pressed the link in the welcome email
+    // (or used a password reset sent there). Older logins never proved it.
+    email_verified: s.email_verified === true
   };
 }
 function publicShow(s) {
@@ -112,7 +120,7 @@ export function createApp({ store, files }) {
       res.setHeader('Access-Control-Allow-Origin', any ? '*' : origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Max-Age', '600');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -156,11 +164,27 @@ export function createApp({ store, files }) {
   app.get('/api/health', (req, res) => res.type('text').send('ok'));
 
   // What the public home page may show: the episode on the air now. No files, nothing loaded ahead.
-  app.get('/api/current-show', wrap(async (req, res) => {
-    const s = onAir(await store.listShows());
-    if (!s) return res.json(null);
-    const p = publicShow(s);
-    res.json({ number: p.number, title: p.title, summary: p.summary, air_date: p.air_date, breaks: p.breaks.map((b) => ({ n: b.n, title: b.title, seconds: b.seconds })) });
+  // Every visitor asks for it, so the answer is kept in memory for a minute and callers that
+  // arrive while it is being loaded share one load. Saving or publishing a show drops it.
+  let current = { at: 0, value: null, pending: null };
+  const forgetCurrent = () => { current = { at: 0, value: null, pending: null }; };
+  function currentShow() {
+    const c = current;
+    if (Date.now() - c.at < CURRENT_TTL_MS) return Promise.resolve(c.value);
+    if (!c.pending) {
+      c.pending = store.listShows().then((shows) => {
+        const s = onAir(shows), p = s && publicShow(s);
+        const value = p ? { number: p.number, title: p.title, summary: p.summary, air_date: p.air_date, breaks: p.breaks.map((b) => ({ n: b.n, title: b.title, seconds: b.seconds })) } : null;
+        Object.assign(c, { at: Date.now(), value });
+        return value;
+      }).finally(() => { c.pending = null; });
+    }
+    return c.pending;
+  }
+  app.get('/api/current-show', limiter(60, 60 * 1000), wrap(async (req, res) => {
+    const value = await currentShow();
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.json(value);
   }));
 
   app.post('/api/register', limiter(10, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -173,14 +197,37 @@ export function createApp({ store, files }) {
       email, password_hash: await hashPassword(password), pw_v: 0,
       call_letters: call, market, format: str(b.format, 40), contact_name: str(b.contact_name, 80),
       auto_delivery: b.auto_delivery !== false, delivery_email: null,
-      approved: false, is_admin: false, created_at: new Date().toISOString()
+      approved: false, is_admin: false, email_verified: false, created_at: new Date().toISOString()
     };
-    if (!(await store.createStation(stationId(email), station))) return bad(res, 409, 'That email already has a login. Use Log in, or reset the password.');
-    if (config.notifyEmail) {
-      await sendMail({ to: config.notifyEmail, subject: `Altered: ${call} (${market}) requested access`,
-        text: `${station.contact_name || 'Someone'} at ${call}, ${market} (${station.format || 'format not given'}) requested station access.\nEmail: ${email}\n\nApprove or decline: ${config.siteUrl}/upload.html` });
+    const id = stationId(email);
+    if (!(await store.createStation(id, station))) return bad(res, 409, 'That email already has a login. Use Log in, or reset the password.');
+    // Anyone can type any address here, so the show team hears about the request only once
+    // someone at that address confirms it. If the confirmation cannot be emailed, they hear
+    // now, with the address marked unverified.
+    const t = sign({ sub: id, p: 'register', e: email, c: station.created_at }, REGISTER_TTL);
+    const sent = await sendMail({ to: email, subject: 'Confirm your email for the Altered station portal',
+      text: `${call} asked for an Altered with Fletcher Ford station login with this email address.\n\nConfirm within two weeks so the show team can approve it:\n\n${config.siteUrl}/affiliates.html#confirm=${t}\n\nIf you did not ask for this, ignore this email.` });
+    if (!sent) await notifyRequest(station, false);
+    res.status(201).json({ ok: true, confirm_sent: !!sent });
+  }));
+
+  async function notifyRequest(s, verified) {
+    if (!config.notifyEmail) return;
+    const note = verified ? 'The station confirmed this email address.' : 'This email address is NOT verified: nobody has proved they can read it.';
+    await sendMail({ to: config.notifyEmail, subject: `Altered: ${s.call_letters} (${s.market}) requested access${verified ? '' : ' (email unverified)'}`,
+      text: `${s.contact_name || 'Someone'} at ${s.call_letters}, ${s.market} (${s.format || 'format not given'}) requested station access.\nEmail: ${s.email}\n${note}\n\nApprove or decline: ${config.siteUrl}/upload.html` });
+  }
+
+  // The link from the sign-up email. No login needed: the signed token is the proof.
+  app.post('/api/register/confirm', limiter(20, 15 * 60 * 1000), wrap(async (req, res) => {
+    const data = verify(String((req.body || {}).token || ''), 'register');
+    const s = data ? await store.getStation(data.sub) : null;
+    if (!s || s.email !== data.e || s.created_at !== data.c) return bad(res, 400, 'This confirmation link has expired. Email info@alteredradio.com for help.');
+    if (s.email_verified !== true) {
+      await store.updateStation(s.id, { email_verified: true });
+      if (!s.approved && !s.is_admin) await notifyRequest(s, true);
     }
-    res.status(201).json({ ok: true });
+    res.json({ ok: true, call_letters: s.call_letters });
   }));
 
   app.post('/api/login', limiter(10, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -188,7 +235,14 @@ export function createApp({ store, files }) {
     const s = isEmail(email) ? await store.getStation(stationId(email)) : null;
     // Compare against a dummy hash when the account is missing so timing does not reveal it.
     const ok = await checkPassword(String(b.password || ''), s ? s.password_hash : '$2a$11$C6UzMDM.H6dfI/f/IKcEeO5uYQq9sNnS9Lr7hVY3ZV0JbWcP1W1yS');
+    // After too many wrong passwords the account is locked for a while, whichever addresses
+    // they came from. Only the right password is told about the lock, so a guesser cannot
+    // use it to learn which emails have a login.
+    const locked = s && Date.parse(s.login_locked_until || 0) > Date.now();
+    if (s && !ok && !locked) await store.loginFailed(s.id, LOGIN_MAX_FAILS, LOGIN_LOCK_MS);
     if (!s || !ok) return bad(res, 401, 'That email and password do not match.');
+    if (locked) return bad(res, 429, 'Too many wrong passwords for this login. Wait 15 minutes, or reset the password.');
+    if (s.login_fails) await store.updateStation(s.id, { login_fails: 0 });
     res.json({ token: session(s), station: publicStation(s) });
   }));
 
@@ -210,8 +264,11 @@ export function createApp({ store, files }) {
     const s = await stationFrom(String(b.token || ''), 'reset');
     if (!s) return bad(res, 400, 'This reset link has expired. Ask for a new one.');
     const pw_v = (s.pw_v || 0) + 1;
-    await store.updateStation(s.id, { password_hash: await hashPassword(password), pw_v });
-    res.json({ token: session({ ...s, pw_v }), station: publicStation(s) });
+    // The reset link went to the login email, so using it also proves that address and lifts a lock.
+    const patch = { password_hash: await hashPassword(password), pw_v, email_verified: true, login_fails: 0, login_locked_until: null };
+    await store.updateStation(s.id, patch);
+    if (s.email_verified !== true && !s.approved && !s.is_admin) await notifyRequest(s, true);
+    res.json({ token: session({ ...s, ...patch }), station: publicStation({ ...s, ...patch }) });
   }));
 
   // First-time setup: creates the admin login, once. Guarded by ADMIN_SETUP_KEY.
@@ -277,10 +334,19 @@ export function createApp({ store, files }) {
     // sends a fresh link, but not more than once every ten minutes.
     if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
     if (e === s.delivery_email_pending && Date.now() - Date.parse(s.delivery_sent_at || 0) < 10 * 60 * 1000) { await save(); return done(); }
+    // However many addresses are tried, a station gets only a few confirmation emails a day.
+    const since = Date.parse(s.delivery_sends_since || 0), fresh = !(Date.now() - since < DELIVERY_WINDOW_MS);
+    const sends = fresh ? 0 : (s.delivery_sends || 0);
+    if (sends >= DELIVERY_MAX_SENDS) {
+      await save();
+      return bad(res, 429, 'That is enough confirmation emails for today. Try again tomorrow, or email info@alteredradio.com.');
+    }
+    const counted = { delivery_sends: sends + 1, delivery_sends_since: fresh ? new Date().toISOString() : s.delivery_sends_since };
     const nonce = crypto.randomBytes(12).toString('base64url');
     const t = sign({ sub: s.id, p: 'delivery', e, n: nonce }, VERIFY_TTL);
     const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
       text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
+    if (sent !== null) Object.assign(patch, counted); // a failed send still counts
     if (!sent) {
       await save(); // keep the other settings even though the address did not change
       return sent === null
@@ -332,7 +398,8 @@ export function createApp({ store, files }) {
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Content-Length', String(size));
     res.setHeader('Content-Disposition', `attachment; filename="${fileName(show.number, n)}"`);
-    files.read(fileKey(show.number, n)).on('error', () => res.destroy()).pipe(res);
+    // pipeline closes the file read if the download fails or the browser goes away.
+    pipeline(files.read(fileKey(show.number, n)), res, () => {});
   }));
 
   app.post('/api/shows/:number/zip', formBody, download, wrap(async (req, res) => {
@@ -342,11 +409,20 @@ export function createApp({ store, files }) {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="Altered_Show_${show.number}.zip"`);
     const zip = archiver('zip', { store: true }); // MP3s do not compress further
-    zip.on('error', () => res.destroy());
-    zip.pipe(res);
+    const sources = [];
+    // If the download fails or the browser goes away, stop the ZIP and close every file read.
+    pipeline(zip, res, (err) => {
+      if (!err) return;
+      zip.abort();
+      for (const src of sources) src.destroy();
+    });
     const folder = `${show.number}_${show.air_date || 'undated'}`;
-    for (const b of have) zip.append(files.read(fileKey(show.number, b.n)), { name: `${folder}/${fileName(show.number, b.n)}` });
-    await zip.finalize();
+    for (const b of have) {
+      const src = files.read(fileKey(show.number, b.n));
+      sources.push(src);
+      zip.append(src, { name: `${folder}/${fileName(show.number, b.n)}` });
+    }
+    zip.finalize().catch(() => {}); // failures are handled by the pipeline above
   }));
 
   // ---- show team ----
@@ -366,6 +442,15 @@ export function createApp({ store, files }) {
         text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.\n\nFletcher Ford\nAltered with Fletcher Ford` });
     }
     res.json({ station: publicStation({ ...s, approved: want }) });
+  }));
+
+  // Decline a request, or remove a station login altogether. Its sessions stop working at once.
+  app.delete('/api/admin/stations/:id', auth, admin, wrap(async (req, res) => {
+    const s = await store.getStation(req.params.id);
+    if (!s) return bad(res, 404, 'Station not found.');
+    if (s.is_admin) return bad(res, 400, 'The show team login cannot be deleted here.');
+    await store.deleteStation(s.id);
+    res.json({ ok: true });
   }));
 
   // Create or change a show's details and break titles. Files are sent separately.
@@ -390,6 +475,7 @@ export function createApp({ store, files }) {
     if (create) {
       if (!(await store.createShow(num, show))) return bad(res, 409, `Show ${num} was already saved, maybe from another window. Nothing was changed. Save again to use the next free number.`);
     } else await store.putShow(num, show);
+    forgetCurrent();
     res.json({ show: publicShow(show) });
   }));
 
@@ -417,6 +503,7 @@ export function createApp({ store, files }) {
     br.seconds = Math.max(0, Math.min(36000, Math.round((parseFloat(req.body.seconds) || 0) * 100) / 100));
     if (req.body.title != null && str(req.body.title, 160)) br.title = str(req.body.title, 160);
     await store.putShow(num, show);
+    forgetCurrent();
     res.json({ show: publicShow(show) });
   }));
 
@@ -449,6 +536,7 @@ export function createApp({ store, files }) {
       if (emailed) show.notified_at = new Date().toISOString();
     }
     await store.putShow(num, show);
+    forgetCurrent();
     res.json({ show: publicShow(show), emailed, mail_failed: failed.length > 0, failed, mail_enabled: mailEnabled() });
   }));
 

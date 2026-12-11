@@ -18,6 +18,13 @@ class MemoryStore {
   }
   async updateStation(id, patch) { Object.assign(this.d.stations[id], patch); this._save(); }
   async listStations() { return Object.values(this.d.stations).map((s) => ({ ...s })); }
+  async deleteStation(id) { delete this.d.stations[id]; this._save(); }
+  // A wrong password for this account. After `max` in a row the login is locked for lockMs.
+  async loginFailed(id, max, lockMs) {
+    const s = this.d.stations[id];
+    if (!s) return;
+    Object.assign(s, failPatch(s, max, lockMs)); this._save();
+  }
   async getShow(n) { return this.d.shows[n] ? structuredClone(this.d.shows[n]) : null; }
   async putShow(n, data) { this.d.shows[n] = structuredClone({ ...data, number: n }); this._save(); }
   // Create-only: false if the show already exists.
@@ -34,6 +41,11 @@ class MemoryStore {
   async release(name) { delete this.d.meta[name]; this._save(); }
 }
 
+const failPatch = (s, max, lockMs) => {
+  const n = (s.login_fails || 0) + 1;
+  return n >= max ? { login_fails: 0, login_locked_until: new Date(Date.now() + lockMs).toISOString() } : { login_fails: n };
+};
+
 const alreadyExists = (e) => e.code === 6 || /ALREADY_EXISTS/.test(String(e.message));
 
 class FirestoreStore {
@@ -48,6 +60,15 @@ class FirestoreStore {
   }
   async updateStation(id, patch) { await this.db.collection('stations').doc(id).update(patch); }
   async listStations() { return (await this.db.collection('stations').get()).docs.map((d) => ({ ...d.data(), id: d.id })); }
+  async deleteStation(id) { await this.db.collection('stations').doc(id).delete(); }
+  // In a transaction so wrong passwords sent at the same time are all counted.
+  async loginFailed(id, max, lockMs) {
+    const ref = this.db.collection('stations').doc(id);
+    await this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists) tx.update(ref, failPatch(snap.data(), max, lockMs));
+    });
+  }
   async getShow(n) {
     const snap = await this.db.collection('shows').doc(String(n)).get();
     return snap.exists ? snap.data() : null;
