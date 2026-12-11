@@ -54,7 +54,7 @@ async function freshWithAdmin(opts) {
   f.station = async (email, { approve = false } = {}) => {
     assert.equal((await call('POST', '/api/register', { at: f.at, body: { email, password: 'password1', call_letters: 'wtst', market: 'Aurora' } })).status, 201);
     const id = (await call('GET', '/api/admin/stations', { at: f.at, token: f.admin })).data.stations.find((s) => s.email === email).id;
-    if (approve) await call('PATCH', '/api/admin/stations/' + id, { at: f.at, token: f.admin, body: { approved: true } });
+    if (approve) await call('PATCH', '/api/admin/stations/' + id, { at: f.at, token: f.admin, body: { approved: true, force: true } });
     const token = (await call('POST', '/api/login', { at: f.at, body: { email, password: 'password1' } })).data.token;
     return { id, token };
   };
@@ -234,7 +234,15 @@ test('approval emails the station; publishing emails once', async () => {
   const stations = await call('GET', '/api/admin/stations', { token: admin });
   const sam = stations.data.stations.find((s) => s.email === 'sam@example.com');
   outbox.length = 0;
-  await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true } });
+  // Sam never confirmed the email, so approving takes an explicit "approve anyway".
+  const unconfirmed = await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true } });
+  assert.equal(unconfirmed.status, 409);
+  assert.equal(outbox.length, 0);
+  assert.equal((await call('GET', '/api/me', { token: station })).data.station.approved, false);
+  assert.equal((await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true, force: 'yes' } })).status, 409, 'only force: true counts');
+  assert.equal((await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true, force: true } })).status, 200);
+  assert.equal(outbox.length, 1);
+  assert.equal((await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: true } })).status, 200, 'already approved: no force needed, no second email');
   assert.equal(outbox.length, 1);
   assert.deepEqual(outbox[0].to, ['sam@example.com']);
   // An address saved before confirmation existed is not used.
@@ -294,7 +302,7 @@ test('approval emails the station; publishing emails once', async () => {
   // A second station, so one bad address can fail while the other goes out.
   await call('POST', '/api/register', { body: { email: 'lee@example.com', password: 'password1', call_letters: 'wlee', market: 'Joliet' } });
   const lee = (await call('GET', '/api/admin/stations', { token: admin })).data.stations.find((s) => s.email === 'lee@example.com');
-  await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: true } });
+  await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: true, force: true } });
   // Back to an unconfirmed old-style address: notices must go to the login email instead.
   await store.updateStation(sam.id, { delivery_email: 'legacy@example.com', delivery_email_ok: false });
   outbox.length = 0;
@@ -308,7 +316,7 @@ test('approval emails the station; publishing emails once', async () => {
   assert.deepEqual(partial.data.failed, ['sam@example.com'], 'only the failed address, and never the unconfirmed one');
   assert.deepEqual(outbox.map((m) => m.to), [['lee@example.com']]);
   await store.updateStation(sam.id, { delivery_email: 'traffic@example.com', delivery_email_ok: true });
-  await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: false } });
+  assert.equal((await call('PATCH', '/api/admin/stations/' + lee.id, { token: admin, body: { approved: false } })).status, 200, 'removing access never needs force');
 });
 
 test('stations see published shows only, with numbered file names', async () => {
@@ -393,6 +401,7 @@ test('a new request is shown to the show team only once its email is confirmed',
   assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, true);
   assert.equal((await call('POST', '/api/register/confirm', { at: f.at, body: { token: link } })).status, 200);
   assert.equal(outbox.length, 1, 'confirming again does not tell the team again');
+  assert.equal((await call('PATCH', '/api/admin/stations/' + row.id, { at: f.at, token: f.admin, body: { approved: true } })).status, 200, 'a confirmed station needs no force');
   // If the confirmation cannot be sent, the team is told now, marked unverified.
   outbox.length = 0;
   outbox.fail = ['bounce@example.com'];
@@ -406,7 +415,12 @@ test('a new request is shown to the show team only once its email is confirmed',
   const old = (await list()).find((s) => s.email === 'new@example.com');
   const session = (await call('POST', '/api/login', { at: f.at, body: { email: 'new@example.com', password: 'password1' } })).data.token;
   assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: session })).status, 403, 'stations cannot delete');
-  assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: f.admin })).status, 200);
+  const warn = console.warn, logged = [];
+  console.warn = (line) => logged.push(line);
+  try { assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: f.admin })).status, 200); }
+  finally { console.warn = warn; }
+  const adminId = (await list()).find((s) => s.is_admin).id;
+  assert.deepEqual(logged.map((l) => JSON.parse(l)), [{ msg: 'station deleted', id: old.id, by: adminId }]);
   assert.equal((await call('DELETE', '/api/admin/stations/' + old.id, { at: f.at, token: f.admin })).status, 404);
   assert.equal((await call('DELETE', '/api/admin/stations/' + (await list()).find((s) => s.is_admin).id, { at: f.at, token: f.admin })).status, 400, 'not the show team login');
   assert.equal((await call('GET', '/api/me', { at: f.at, token: session })).status, 401);
@@ -492,6 +506,43 @@ test('a download that stops half way closes the file reads', async () => {
   const all = await quit('/api/shows/9/zip');
   assert.equal(all.length, 3);
   assert.ok(all.every((s) => s.destroyed), 'every ZIP source is closed, read or not');
+});
+
+test('a file that fails in a ZIP does not bring the server down', async (t) => {
+  const crashes = [], onCrash = (e) => crashes.push(e);
+  process.on('uncaughtException', onCrash);
+  t.after(() => process.off('uncaughtException', onCrash));
+  let opened = [], failing, sendFirst;
+  const files = {
+    save: async () => {}, size: async () => 1e9,
+    read: () => {
+      const bad = opened.length === failing;
+      let sent = false;
+      const r = new Readable({ read() {
+        if (!bad) return this.push(Buffer.alloc(16384, 2));
+        if (sendFirst && !sent) { sent = true; return this.push(Buffer.alloc(16384, 1)); }
+        this.destroy(new Error('storage read failed'));
+      } });
+      opened.push(r); return r;
+    }
+  };
+  const st = await makeStore();
+  await st.putShow(9, { number: 9, title: 'Broken', status: 'published', air_date: day(-1), breaks: [1, 2, 3].map((n) => ({ n, title: '', seconds: 1, has_file: true })) });
+  const f = await freshWithAdmin({ store: st, files });
+  // A read that breaks after one chunk, and a later file that is missing outright.
+  for (const [which, chunk] of [[0, true], [2, false]]) {
+    opened = []; failing = which; sendFirst = chunk;
+    const tk = (await call('POST', '/api/download-token', { at: f.at, token: f.admin })).data.t;
+    // The timeout turns a stalled download into a failure here instead of a hung test run.
+    const r = await fetch(f.at + '/api/shows/9/zip', { method: 'POST', body: new URLSearchParams({ t: tk }), signal: AbortSignal.timeout(5000) });
+    assert.equal(r.status, 200);
+    await assert.rejects(r.arrayBuffer(), 'the browser sees a broken download, not a complete ZIP');
+    for (let i = 0; i < 100 && !opened.every((x) => x.destroyed); i++) await new Promise((res) => setTimeout(res, 20));
+    assert.equal(opened.length, 3);
+    assert.ok(opened.every((x) => x.destroyed), `every ZIP source is closed (file ${which + 1} failing)`);
+  }
+  await new Promise((res) => setTimeout(res, 50));
+  assert.deepEqual(crashes, [], 'no uncaught exception');
 });
 
 test('removing access and resetting a password end old logins', async () => {

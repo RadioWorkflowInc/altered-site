@@ -424,6 +424,9 @@ export function createApp({ store, files }) {
     const folder = `${show.number}_${show.air_date || 'undated'}`;
     for (const b of have) {
       const src = files.read(fileKey(show.number, b.n));
+      // Archiver does not pass a source's error on, and an unhandled one would crash the
+      // instance. Fail the ZIP instead, so the pipeline above cleans everything up.
+      src.on('error', (e) => zip.destroy(e));
       sources.push(src);
       zip.append(src, { name: `${folder}/${fileName(show.number, b.n)}` });
     }
@@ -441,6 +444,10 @@ export function createApp({ store, files }) {
     if (!s) return bad(res, 404, 'Station not found.');
     if (s.is_admin) return bad(res, 400, 'The show team login cannot be changed here.');
     const want = !!(req.body || {}).approved;
+    // Nobody has proved they read this address yet: approve only when the show team says so.
+    if (want && !s.approved && s.email_verified !== true && (req.body || {}).force !== true) {
+      return bad(res, 409, 'This station has not confirmed its email address. Check with the station, then approve anyway.');
+    }
     await store.updateStation(s.id, { approved: want });
     if (want && !s.approved) {
       await sendMail({ to: s.email, subject: 'Your Altered station login is on',
@@ -455,6 +462,7 @@ export function createApp({ store, files }) {
     if (!s) return bad(res, 404, 'Station not found.');
     if (s.is_admin) return bad(res, 400, 'The show team login cannot be deleted here.');
     await store.deleteStation(s.id);
+    console.warn(JSON.stringify({ msg: 'station deleted', id: s.id, by: req.station.id }));
     res.json({ ok: true });
   }));
 

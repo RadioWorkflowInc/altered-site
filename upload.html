@@ -177,9 +177,10 @@ img{max-width:100%}
     list.forEach(function (s) {
       var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : 'Approve' });
       btn.addEventListener('click', async function () {
-        if (!s.approved && !s.email_verified && !window.confirm(s.email + ' has not been confirmed by email. Approve anyway?')) return;
+        var force = !s.approved && !s.email_verified;
+        if (force && !window.confirm(s.email + ' has not been confirmed by email. Approve anyway?')) return;
         btn.disabled = true;
-        try { await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), { approved: !s.approved }); await reload(); }
+        try { await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), force ? { approved: true, force: true } : { approved: !s.approved }); await reload(); }
         catch (e) { btn.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
       });
       var del = el('button', { class: 'p-btn small ghost', type: 'button', text: s.approved ? 'Delete' : 'Decline' });
