@@ -50,9 +50,9 @@ class MemoryStore {
   async release(name) { delete this.d.meta[name]; this._save(); }
 }
 
-// After `max` wrong passwords in a row the login is locked. Each lock that follows the last
-// one (during it, or within maxLockMs of its end) lasts twice as long, up to maxLockMs, so
-// guessing on through a lock only makes it longer. A wrong password sent with a trusted
+// After `max` wrong passwords in a row the login is locked. A lock that starts within
+// maxLockMs of the end of the last one lasts twice as long, up to maxLockMs, so locking a
+// login again and again gets slower each time. A wrong password sent with a trusted
 // device token also counts against that device, which stops being trusted after
 // deviceMaxFails in a row.
 const failPatch = (s, { max, lockMs, maxLockMs, deviceMaxFails }, live, device, now) => {
@@ -79,8 +79,8 @@ const failPatch = (s, { max, lockMs, maxLockMs, deviceMaxFails }, live, device, 
 // sent; `fresh` is a new device entry to use if none of them is trusted. Returns the result
 // ('ok', 'wrong', 'locked', or 'changed' when the password changed meanwhile), the hash of
 // the device to hand back, and the patch to save.
-// - During a lock only a trusted device of this account gets past. Other tries are counted
-//   when wrong, and something is written either way, so a right password is not faster.
+// - During a lock only a trusted device of this account gets past. Other tries change
+//   nothing, right or wrong, so they cannot tell a right password from a wrong one.
 // - A right password keeps the device trusted for another stretch (at most maxDevices,
 //   newest last). It lifts nothing during a lock: that was set by someone else's wrong
 //   passwords and stays for everyone else until it ends.
@@ -90,7 +90,7 @@ export function attemptPatch(s, { ok, pwV, sent, policy, fresh, maxDevices }) {
   const live = (s.devices || []).filter((d) => Date.parse(d.exp) > now);
   const device = live.find((d) => sent.includes(d.h)) || null;
   const locked = Date.parse(s.login_locked_until || 0) > now;
-  if (locked && !device) return { result: 'locked', patch: ok ? { login_fails: s.login_fails || 0 } : failPatch(s, policy, live, null, now) };
+  if (locked && !device) return { result: 'locked', patch: null };
   if (!ok) return { result: 'wrong', patch: failPatch(s, policy, live, device, now) };
   const entry = device ? { ...device, exp: fresh.exp, fails: 0 } : fresh;
   const devices = [...live.filter((d) => d !== device), entry].slice(-maxDevices);

@@ -15,11 +15,13 @@ const REGISTER_TTL = 14 * 24 * 3600;
 const CURRENT_TTL_MS = 60 * 1000; // how long the public current show is kept in memory
 // Per account, on top of the per-address limiter: after 10 wrong passwords a login is locked
 // for 15 minutes, doubling for each lock in a row up to a day. Only a trusted device gets past
-// a lock; a device stops being trusted after 5 wrong passwords in a row.
+// a lock (other tries during it are not recorded); a device stops being trusted after 5
+// wrong passwords in a row.
 const LOGIN_POLICY = { max: 10, lockMs: 15 * 60 * 1000, maxLockMs: 24 * 3600 * 1000, deviceMaxFails: 5 };
 const DEVICE_TTL_MS = 90 * 24 * 3600 * 1000, DEVICE_MAX = 10, DEVICE_COOKIE = 'altered_device';
 const DELIVERY_MAX_SENDS = 5, DELIVERY_WINDOW_MS = 24 * 3600 * 1000; // confirmation emails per station
 const REGISTER_MAX_CONFIRMS = 200, REGISTER_WINDOW_MS = 24 * 3600 * 1000; // sign-up confirmation emails, all callers, per instance
+const REGISTER_PER_ADDRESS = 20; // sign-ups per address in REGISTER_WINDOW_MS
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // Cloud Run caps a request at 32 MB
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -92,24 +94,30 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now,
     for (const [key, list] of hits) if (now - list[list.length - 1] >= windowMs) hits.delete(key);
     lastPrune = now;
   };
-  const mw = (req, res, next) => {
-    const key = clientKey(req.ip, v6Bits), now = clock();
+  // Counts one try for `key`; false once `max` were counted in the window.
+  const take = (key) => {
+    const now = clock();
     const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
     hits.delete(key); // re-insert so this caller becomes the most recently seen
-    if (list.length >= max) { hits.set(key, list); return res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' }); }
+    if (list.length >= max) { hits.set(key, list); return false; }
     list.push(now); hits.set(key, list);
     if (hits.size > maxKeys) {
       // Sweep at most once a second so a full table does not cost a scan on every request.
       if (now - lastPrune >= 1000) prune(now);
       for (const k of hits.keys()) { if (hits.size <= maxKeys) break; hits.delete(k); }
     }
-    next();
+    return true;
   };
+  const mw = (req, res, next) => take(mw.key(req)) ? next() : tooMany(res);
+  mw.key = (req) => clientKey(req.ip, v6Bits);
+  mw.take = take;
   mw.size = () => hits.size;
   return mw;
 }
 
-export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS }) {
+const tooMany = (res) => res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
+
+export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now }) {
   const app = express();
   // Cloud Run has exactly one proxy in front (the Google front end), which appends the
   // real client address to X-Forwarded-For. Trust that one hop only; anything further
@@ -165,24 +173,30 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
   });
   const session = (s) => sign({ sub: s.id, p: 'session', v: s.pw_v || 0 }, SESSION_TTL);
 
-  // Device tokens: a random value handed to a browser after a right password, so that browser
-  // can still log in while strangers' wrong passwords have the login locked. Only a hash is
-  // stored, per account. It is offered as an HttpOnly cookie and also returned in the answer:
-  // the pages call this service from another site, where browsers drop its cookies, so the
-  // pages keep it next to the login token and send it back with the login.
-  const hashDevice = (t) => crypto.createHash('sha256').update(t).digest('hex');
-  function newDevice() {
-    const token = crypto.randomBytes(32).toString('base64url');
-    return { token, entry: { h: hashDevice(token), exp: new Date(Date.now() + DEVICE_TTL_MS).toISOString(), fails: 0 } };
+  // Device tokens let a browser that logged in before still log in while strangers' wrong
+  // passwords have the login locked. A token is signed, like a login token, for one account
+  // and a random value `n`; only a hash of `n` is stored on the account, and removing it there
+  // ends the token. Being signed, a token can be checked before anything is read from the
+  // store. It is offered as an HttpOnly cookie and also returned in the answer: the pages call
+  // this service from another site, where browsers drop its cookies, so the pages keep it
+  // next to the login token and send it back with the login.
+  const hashDevice = (n) => crypto.createHash('sha256').update(n).digest('hex');
+  function deviceFor(id, n = crypto.randomBytes(18).toString('base64url')) {
+    return { token: sign({ sub: id, p: 'device', n }, DEVICE_TTL_MS / 1000), entry: { h: hashDevice(n), exp: new Date(Date.now() + DEVICE_TTL_MS).toISOString(), fails: 0 } };
   }
-  // The device tokens this caller sent (in the body or the cookie), by hash.
-  function sentDevices(req) {
+  // The first validly signed device token for account `id` this caller sent (in the body or
+  // the cookie), as { h: hash of n, n }, or null. Only one is looked at per request.
+  function sentDevice(req, id) {
     const sent = [String((req.body || {}).device || '')];
     for (const part of String(req.headers.cookie || '').split(';')) {
       const [k, v] = part.trim().split('=');
       if (k === DEVICE_COOKIE && v) sent.push(v);
     }
-    return new Map(sent.filter((t) => t && t.length <= 100).map((t) => [hashDevice(t), t]));
+    for (const t of sent) {
+      const d = t && t.length <= 2000 ? verify(t, 'device') : null;
+      if (d && d.sub === id && typeof d.n === 'string' && d.n.length <= 64) return { h: hashDevice(d.n), n: d.n };
+    }
+    return null;
   }
   const loggedIn = (res, s, device) => {
     res.setHeader('Set-Cookie', `${DEVICE_COOKIE}=${device}; Max-Age=${DEVICE_TTL_MS / 1000}; Path=/api/login; HttpOnly; Secure; SameSite=Lax`);
@@ -219,7 +233,9 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     res.json(value);
   }));
 
-  app.post('/api/register', limiter(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  // Sign-up: 10 per 15 minutes and 20 a day per address (IPv6 per /48 for the day), so one
+  // address can use at most a tenth of the daily confirmation emails.
+  app.post('/api/register', limiter(10, 15 * 60 * 1000, { now: clock }), limiter(REGISTER_PER_ADDRESS, REGISTER_WINDOW_MS, { now: clock, v6Bits: 48 }), wrap(async (req, res) => {
     const b = req.body || {}, email = str(b.email, 254).toLowerCase(), password = String(b.password || '');
     if (!isEmail(email)) return bad(res, 400, 'Enter a valid email address.');
     if (password.length < 8 || password.length > 200) return bad(res, 400, 'Choose a password of 8 characters or more.');
@@ -286,29 +302,35 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     res.json({ ok: true, call_letters: s.call_letters });
   }));
 
-  app.post('/api/login', limiter(10, 15 * 60 * 1000, { v6Bits: 48 }), wrap(async (req, res) => {
+  // Login tries are limited per address (IPv6 per /48). A browser that sends a device token
+  // this login still trusts is limited per device instead, so neighbours on a shared address
+  // cannot use up its tries. A signed token the login no longer trusts (dropped after wrong
+  // passwords, pushed out, or from before a reset) is charged to its own count and the
+  // address's, so old tokens cannot be used to get more tries or new devices.
+  const loginByAddress = limiter(10, 15 * 60 * 1000, { v6Bits: 48 }), loginByDevice = limiter(10, 15 * 60 * 1000);
+  app.post('/api/login', wrap(async (req, res) => {
     const b = req.body || {}, email = str(b.email, 254).toLowerCase();
-    const s = isEmail(email) ? await store.getStation(stationId(email)) : null;
+    const id = isEmail(email) ? stationId(email) : null;
+    const token = id ? sentDevice(req, id) : null, now = Date.now();
+    if (!(token ? loginByDevice.take(token.h) : loginByAddress.take(loginByAddress.key(req)))) return tooMany(res);
+    const s = id ? await store.getStation(id) : null;
+    const trusted = !!(token && s && (s.devices || []).some((d) => d.h === token.h && Date.parse(d.exp) > now));
+    if (token && !trusted && !loginByAddress.take(loginByAddress.key(req))) return tooMany(res);
     // Compare against a dummy hash when the account is missing so timing does not reveal it.
     const ok = await checkPassword(String(b.password || ''), s ? s.password_hash : '$2a$11$C6UzMDM.H6dfI/f/IKcEeO5uYQq9sNnS9Lr7hVY3ZV0JbWcP1W1yS');
     if (!s) return bad(res, 401, 'That email and password do not match.');
     // After too many wrong passwords the account is locked, whichever addresses they came
     // from. During a lock only a browser this login trusts (a device token for this account)
-    // may log in; everyone else gets 429, right password or not.
-    const sent = sentDevices(req), fresh = newDevice(), now = Date.now();
-    const attempt = { ok, pwV: s.pw_v || 0, sent: [...sent.keys()], policy: LOGIN_POLICY, fresh: fresh.entry, maxDevices: DEVICE_MAX };
+    // may log in. Everyone else gets 429, and their try is not recorded at all, right password
+    // or wrong, so nothing about it can be learned from the answer, its timing, or the lock.
+    const fresh = deviceFor(s.id);
     const lockedOut = () => bad(res, 429, 'Too many wrong passwords for this login. Try again later, or reset the password.');
-    if (Date.parse(s.login_locked_until || 0) > now && !(s.devices || []).some((d) => sent.has(d.h) && Date.parse(d.exp) > now)) {
-      // Answer before touching the store, so a right password and a wrong one take the same
-      // time. A wrong one is still counted (and so makes the lock longer) after the answer.
-      lockedOut();
-      if (!ok) await store.loginAttempt(s.id, attempt).catch((e) => console.error(JSON.stringify({ msg: 'login count failed', error: String(e) })));
-      return;
-    }
-    const r = await store.loginAttempt(s.id, attempt);
+    if (Date.parse(s.login_locked_until || 0) > now && !trusted) return lockedOut();
+    const r = await store.loginAttempt(s.id, { ok, pwV: s.pw_v || 0, sent: token ? [token.h] : [], policy: LOGIN_POLICY, fresh: fresh.entry, maxDevices: DEVICE_MAX });
     if (r.result === 'locked') return lockedOut();
     if (r.result !== 'ok') return bad(res, 401, 'That email and password do not match.');
-    loggedIn(res, s, r.device === fresh.entry.h ? fresh.token : sent.get(r.device));
+    // A device that was used keeps its value and gets a token good for another 90 days.
+    loggedIn(res, s, r.device === fresh.entry.h ? fresh.token : deviceFor(s.id, token.n).token);
   }));
 
   app.post('/api/password/forgot', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -331,7 +353,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     const pw_v = (s.pw_v || 0) + 1;
     // The reset link went to the login email, so using it also proves that address and lifts a
     // lock. Browsers trusted under the old password are forgotten; this one is trusted instead.
-    const fresh = newDevice();
+    const fresh = deviceFor(s.id);
     const patch = { password_hash: await hashPassword(password), pw_v, email_verified: true, login_fails: 0, login_locks: 0, login_locked_until: null, devices: [fresh.entry] };
     await store.updateStation(s.id, patch);
     if (s.email_verified !== true && !s.approved && !s.is_admin) await notifyRequest(s, true);
@@ -364,7 +386,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
       await alert('refused: setup already ran');
       return bad(res, 409, 'The show team login is already set up. Log in, or reset its password.');
     }
-    const id = stationId(email), fresh = newDevice();
+    const id = stationId(email), fresh = deviceFor(id);
     let created = false;
     try {
       created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString(), devices: [fresh.entry] });
