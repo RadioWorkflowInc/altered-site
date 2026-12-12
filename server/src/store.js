@@ -19,11 +19,13 @@ class MemoryStore {
   async updateStation(id, patch) { Object.assign(this.d.stations[id], patch); this._save(); }
   async listStations() { return Object.values(this.d.stations).map((s) => ({ ...s })); }
   async deleteStation(id) { delete this.d.stations[id]; this._save(); }
-  // A wrong password for this account. After `max` in a row the login is locked for lockMs.
-  async loginFailed(id, max, lockMs) {
+  // One login try, decided and recorded in one step (see attemptPatch).
+  async loginAttempt(id, attempt) {
     const s = this.d.stations[id];
-    if (!s) return;
-    Object.assign(s, failPatch(s, max, lockMs)); this._save();
+    if (!s) return { result: 'wrong' };
+    const r = attemptPatch(s, attempt);
+    if (r.patch) { Object.assign(s, r.patch); this._save(); }
+    return r;
   }
   // Counts one delivery confirmation email before it is sent. False once `max` were
   // counted in the current window. Check and count in one step so parallel requests cannot pass.
@@ -48,10 +50,52 @@ class MemoryStore {
   async release(name) { delete this.d.meta[name]; this._save(); }
 }
 
-const failPatch = (s, max, lockMs) => {
-  const n = (s.login_fails || 0) + 1;
-  return n >= max ? { login_fails: 0, login_locked_until: new Date(Date.now() + lockMs).toISOString() } : { login_fails: n };
+// After `max` wrong passwords in a row the login is locked. Each lock that follows the last
+// one (during it, or within maxLockMs of its end) lasts twice as long, up to maxLockMs, so
+// guessing on through a lock only makes it longer. A wrong password sent with a trusted
+// device token also counts against that device, which stops being trusted after
+// deviceMaxFails in a row.
+const failPatch = (s, { max, lockMs, maxLockMs, deviceMaxFails }, live, device, now) => {
+  const n = (s.login_fails || 0) + 1, patch = {};
+  if (n < max) patch.login_fails = n;
+  else {
+    const lastEnd = Date.parse(s.login_locked_until || 0) || 0;
+    const locks = now - lastEnd < maxLockMs ? (s.login_locks || 0) + 1 : 1;
+    const ms = Math.min(lockMs * 2 ** Math.min(locks - 1, 30), maxLockMs);
+    Object.assign(patch, { login_fails: 0, login_locks: locks, login_locked_until: new Date(now + ms).toISOString() });
+  }
+  if (device) {
+    patch.devices = live.flatMap((d) => {
+      if (d !== device) return [d];
+      const fails = (d.fails || 0) + 1;
+      return fails >= deviceMaxFails ? [] : [{ ...d, fails }];
+    });
+  }
+  return patch;
 };
+
+// One login try against the stored account `s`. `ok` says whether the password matched the
+// hash read under password version `pwV`; `sent` are hashes of the device tokens the caller
+// sent; `fresh` is a new device entry to use if none of them is trusted. Returns the result
+// ('ok', 'wrong', 'locked', or 'changed' when the password changed meanwhile), the hash of
+// the device to hand back, and the patch to save.
+// - During a lock only a trusted device of this account gets past. Other tries are counted
+//   when wrong, and something is written either way, so a right password is not faster.
+// - A right password keeps the device trusted for another stretch (at most maxDevices,
+//   newest last). It lifts nothing during a lock: that was set by someone else's wrong
+//   passwords and stays for everyone else until it ends.
+export function attemptPatch(s, { ok, pwV, sent, policy, fresh, maxDevices }) {
+  const now = Date.now();
+  if ((s.pw_v || 0) !== pwV) return { result: 'changed', patch: null };
+  const live = (s.devices || []).filter((d) => Date.parse(d.exp) > now);
+  const device = live.find((d) => sent.includes(d.h)) || null;
+  const locked = Date.parse(s.login_locked_until || 0) > now;
+  if (locked && !device) return { result: 'locked', patch: ok ? { login_fails: s.login_fails || 0 } : failPatch(s, policy, live, null, now) };
+  if (!ok) return { result: 'wrong', patch: failPatch(s, policy, live, device, now) };
+  const entry = device ? { ...device, exp: fresh.exp, fails: 0 } : fresh;
+  const devices = [...live.filter((d) => d !== device), entry].slice(-maxDevices);
+  return { result: 'ok', device: entry.h, patch: locked ? { devices } : { devices, login_fails: 0, login_locks: 0, login_locked_until: null } };
+}
 
 const sendPatch = (s, max, windowMs) => {
   const now = Date.now(), fresh = !(now - Date.parse(s.delivery_sends_since || 0) < windowMs);
@@ -75,12 +119,15 @@ class FirestoreStore {
   async updateStation(id, patch) { await this.db.collection('stations').doc(id).update(patch); }
   async listStations() { return (await this.db.collection('stations').get()).docs.map((d) => ({ ...d.data(), id: d.id })); }
   async deleteStation(id) { await this.db.collection('stations').doc(id).delete(); }
-  // In a transaction so wrong passwords sent at the same time are all counted.
-  async loginFailed(id, max, lockMs) {
+  // In a transaction so tries sent at the same time are all counted and see each other.
+  async loginAttempt(id, attempt) {
     const ref = this.db.collection('stations').doc(id);
-    await this.db.runTransaction(async (tx) => {
+    return this.db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
-      if (snap.exists) tx.update(ref, failPatch(snap.data(), max, lockMs));
+      if (!snap.exists) return { result: 'wrong' };
+      const r = attemptPatch(snap.data(), attempt);
+      if (r.patch) tx.update(ref, r.patch);
+      return r;
     });
   }
   async countDeliverySend(id, max, windowMs) {

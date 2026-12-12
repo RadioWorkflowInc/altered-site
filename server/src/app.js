@@ -13,7 +13,11 @@ const RESET_TTL = 60 * 60;
 const VERIFY_TTL = 3 * 24 * 3600;
 const REGISTER_TTL = 14 * 24 * 3600;
 const CURRENT_TTL_MS = 60 * 1000; // how long the public current show is kept in memory
-const LOGIN_MAX_FAILS = 10, LOGIN_LOCK_MS = 15 * 60 * 1000; // per account, on top of the per-address limiter
+// Per account, on top of the per-address limiter: after 10 wrong passwords a login is locked
+// for 15 minutes, doubling for each lock in a row up to a day. Only a trusted device gets past
+// a lock; a device stops being trusted after 5 wrong passwords in a row.
+const LOGIN_POLICY = { max: 10, lockMs: 15 * 60 * 1000, maxLockMs: 24 * 3600 * 1000, deviceMaxFails: 5 };
+const DEVICE_TTL_MS = 90 * 24 * 3600 * 1000, DEVICE_MAX = 10, DEVICE_COOKIE = 'altered_device';
 const DELIVERY_MAX_SENDS = 5, DELIVERY_WINDOW_MS = 24 * 3600 * 1000; // confirmation emails per station
 const REGISTER_MAX_CONFIRMS = 200, REGISTER_WINDOW_MS = 24 * 3600 * 1000; // sign-up confirmation emails, all callers, per instance
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // Cloud Run caps a request at 32 MB
@@ -64,15 +68,15 @@ function onAir(shows) {
     .sort((a, b) => (a.air_date < b.air_date ? 1 : -1))[0] || null;
 }
 
-// Who the limiter counts. One IPv6 customer normally holds a whole /64, so those
-// addresses count as one; IPv4 (and IPv4 mapped into IPv6) count per address.
-export function clientKey(ip) {
+// Who the limiter counts. One IPv6 customer normally holds a whole /64 (some a /48), so
+// those addresses count as one; IPv4 (and IPv4 mapped into IPv6) count per address.
+export function clientKey(ip, v6Bits = 64) {
   ip = String(ip || '').replace(/%.*$/, '');
   if (!ip.includes(':') || /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) return ip;
   const [head, tail] = ip.split('::');
   const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
   const groups = ip.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
-  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+  return groups.slice(0, v6Bits / 16).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/' + v6Bits;
 }
 
 // Small in-memory limiter. Per instance, which is enough to blunt password guessing.
@@ -81,7 +85,7 @@ export function clientKey(ip) {
 // When the table grows past maxKeys, expired entries are swept first; only if it is
 // still too big are the least recently seen callers dropped. Live counts are never
 // wiped wholesale, and memory stays bounded.
-export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now } = {}) {
+export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now, v6Bits = 64 } = {}) {
   const hits = new Map(); // insertion order = least recently seen first
   let lastPrune = 0;
   const prune = (now) => {
@@ -89,7 +93,7 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now 
     lastPrune = now;
   };
   const mw = (req, res, next) => {
-    const key = clientKey(req.ip), now = clock();
+    const key = clientKey(req.ip, v6Bits), now = clock();
     const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
     hits.delete(key); // re-insert so this caller becomes the most recently seen
     if (list.length >= max) { hits.set(key, list); return res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' }); }
@@ -160,6 +164,30 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     req.station = s; next();
   });
   const session = (s) => sign({ sub: s.id, p: 'session', v: s.pw_v || 0 }, SESSION_TTL);
+
+  // Device tokens: a random value handed to a browser after a right password, so that browser
+  // can still log in while strangers' wrong passwords have the login locked. Only a hash is
+  // stored, per account. It is offered as an HttpOnly cookie and also returned in the answer:
+  // the pages call this service from another site, where browsers drop its cookies, so the
+  // pages keep it next to the login token and send it back with the login.
+  const hashDevice = (t) => crypto.createHash('sha256').update(t).digest('hex');
+  function newDevice() {
+    const token = crypto.randomBytes(32).toString('base64url');
+    return { token, entry: { h: hashDevice(token), exp: new Date(Date.now() + DEVICE_TTL_MS).toISOString(), fails: 0 } };
+  }
+  // The device tokens this caller sent (in the body or the cookie), by hash.
+  function sentDevices(req) {
+    const sent = [String((req.body || {}).device || '')];
+    for (const part of String(req.headers.cookie || '').split(';')) {
+      const [k, v] = part.trim().split('=');
+      if (k === DEVICE_COOKIE && v) sent.push(v);
+    }
+    return new Map(sent.filter((t) => t && t.length <= 100).map((t) => [hashDevice(t), t]));
+  }
+  const loggedIn = (res, s, device) => {
+    res.setHeader('Set-Cookie', `${DEVICE_COOKIE}=${device}; Max-Age=${DEVICE_TTL_MS / 1000}; Path=/api/login; HttpOnly; Secure; SameSite=Lax`);
+    res.json({ token: session(s), station: publicStation(s), device });
+  };
 
   // ---- public ----
   app.get('/api/health', (req, res) => res.type('text').send('ok'));
@@ -258,21 +286,29 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     res.json({ ok: true, call_letters: s.call_letters });
   }));
 
-  app.post('/api/login', limiter(10, 15 * 60 * 1000), wrap(async (req, res) => {
+  app.post('/api/login', limiter(10, 15 * 60 * 1000, { v6Bits: 48 }), wrap(async (req, res) => {
     const b = req.body || {}, email = str(b.email, 254).toLowerCase();
     const s = isEmail(email) ? await store.getStation(stationId(email)) : null;
     // Compare against a dummy hash when the account is missing so timing does not reveal it.
     const ok = await checkPassword(String(b.password || ''), s ? s.password_hash : '$2a$11$C6UzMDM.H6dfI/f/IKcEeO5uYQq9sNnS9Lr7hVY3ZV0JbWcP1W1yS');
-    // After too many wrong passwords the account is locked for a while, whichever addresses
-    // they came from. The lock only turns away wrong passwords: the right one still gets in,
-    // so strangers cannot keep a station (or the show team) out by sending bad passwords.
-    // Guessing is slowed by the per-address limiter above, not by the lock.
-    const locked = s && Date.parse(s.login_locked_until || 0) > Date.now();
-    if (locked && !ok) return bad(res, 429, 'Too many wrong passwords for this login. Wait 15 minutes, or reset the password.');
-    if (s && !ok) await store.loginFailed(s.id, LOGIN_MAX_FAILS, LOGIN_LOCK_MS);
-    if (!s || !ok) return bad(res, 401, 'That email and password do not match.');
-    if (s.login_fails || locked) await store.updateStation(s.id, { login_fails: 0, login_locked_until: null });
-    res.json({ token: session(s), station: publicStation(s) });
+    if (!s) return bad(res, 401, 'That email and password do not match.');
+    // After too many wrong passwords the account is locked, whichever addresses they came
+    // from. During a lock only a browser this login trusts (a device token for this account)
+    // may log in; everyone else gets 429, right password or not.
+    const sent = sentDevices(req), fresh = newDevice(), now = Date.now();
+    const attempt = { ok, pwV: s.pw_v || 0, sent: [...sent.keys()], policy: LOGIN_POLICY, fresh: fresh.entry, maxDevices: DEVICE_MAX };
+    const lockedOut = () => bad(res, 429, 'Too many wrong passwords for this login. Try again later, or reset the password.');
+    if (Date.parse(s.login_locked_until || 0) > now && !(s.devices || []).some((d) => sent.has(d.h) && Date.parse(d.exp) > now)) {
+      // Answer before touching the store, so a right password and a wrong one take the same
+      // time. A wrong one is still counted (and so makes the lock longer) after the answer.
+      lockedOut();
+      if (!ok) await store.loginAttempt(s.id, attempt).catch((e) => console.error(JSON.stringify({ msg: 'login count failed', error: String(e) })));
+      return;
+    }
+    const r = await store.loginAttempt(s.id, attempt);
+    if (r.result === 'locked') return lockedOut();
+    if (r.result !== 'ok') return bad(res, 401, 'That email and password do not match.');
+    loggedIn(res, s, r.device === fresh.entry.h ? fresh.token : sent.get(r.device));
   }));
 
   app.post('/api/password/forgot', limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -293,11 +329,13 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     const s = await stationFrom(String(b.token || ''), 'reset');
     if (!s) return bad(res, 400, 'This reset link has expired. Ask for a new one.');
     const pw_v = (s.pw_v || 0) + 1;
-    // The reset link went to the login email, so using it also proves that address and lifts a lock.
-    const patch = { password_hash: await hashPassword(password), pw_v, email_verified: true, login_fails: 0, login_locked_until: null };
+    // The reset link went to the login email, so using it also proves that address and lifts a
+    // lock. Browsers trusted under the old password are forgotten; this one is trusted instead.
+    const fresh = newDevice();
+    const patch = { password_hash: await hashPassword(password), pw_v, email_verified: true, login_fails: 0, login_locks: 0, login_locked_until: null, devices: [fresh.entry] };
     await store.updateStation(s.id, patch);
     if (s.email_verified !== true && !s.approved && !s.is_admin) await notifyRequest(s, true);
-    res.json({ token: session({ ...s, ...patch }), station: publicStation({ ...s, ...patch }) });
+    loggedIn(res, { ...s, ...patch }, fresh.token);
   }));
 
   // First-time setup: creates the admin login, once. Guarded by ADMIN_SETUP_KEY.
@@ -326,10 +364,10 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
       await alert('refused: setup already ran');
       return bad(res, 409, 'The show team login is already set up. Log in, or reset its password.');
     }
-    const id = stationId(email);
+    const id = stationId(email), fresh = newDevice();
     let created = false;
     try {
-      created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString() });
+      created = await store.createStation(id, { email, password_hash: await hashPassword(password), pw_v: 0, call_letters: 'ALTERED', market: 'Show team', format: '', contact_name: '', auto_delivery: false, delivery_email: null, approved: true, is_admin: true, created_at: new Date().toISOString(), devices: [fresh.entry] });
     } finally {
       if (!created) await store.release('admin_bootstrap');
     }
@@ -338,8 +376,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
       return bad(res, 409, 'That email already has a station login. Use a different email for the show team.');
     }
     await alert('created the admin login');
-    const s = await store.getStation(id);
-    res.json({ token: session(s), station: publicStation(s) });
+    loggedIn(res, await store.getStation(id), fresh.token);
   }));
 
   // ---- signed-in stations ----
@@ -377,7 +414,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     const nonce = crypto.randomBytes(12).toString('base64url');
     const t = sign({ sub: s.id, p: 'delivery', e, n: nonce }, VERIFY_TTL);
     const sent = await sendMail({ to: e, subject: 'Confirm this address for Altered show notices',
-      text: `${s.call_letters} asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
+      text: `A station asked for Altered with Fletcher Ford show notices to be sent to this address.\n\nConfirm within three days:\n\n${config.siteUrl}/affiliates.html#delivery=${t}\n\nIf you do not know about this, ignore this email and nothing changes.` });
     if (!sent) {
       await save(); // keep the other settings even though the address did not change
       return sent === null
