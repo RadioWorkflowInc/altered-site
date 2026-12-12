@@ -15,6 +15,7 @@ const REGISTER_TTL = 14 * 24 * 3600;
 const CURRENT_TTL_MS = 60 * 1000; // how long the public current show is kept in memory
 const LOGIN_MAX_FAILS = 10, LOGIN_LOCK_MS = 15 * 60 * 1000; // per account, on top of the per-address limiter
 const DELIVERY_MAX_SENDS = 5, DELIVERY_WINDOW_MS = 24 * 3600 * 1000; // confirmation emails per station
+const REGISTER_MAX_CONFIRMS = 200, REGISTER_WINDOW_MS = 24 * 3600 * 1000; // sign-up confirmation emails, all callers, per instance
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // Cloud Run caps a request at 32 MB
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -104,7 +105,7 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now 
   return mw;
 }
 
-export function createApp({ store, files }) {
+export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS }) {
   const app = express();
   // Cloud Run has exactly one proxy in front (the Google front end), which appends the
   // real client address to X-Forwarded-For. Trust that one hop only; anything further
@@ -181,9 +182,12 @@ export function createApp({ store, files }) {
     }
     return c.pending;
   }
+  // The kept copy is per instance: saving a show clears it only on the instance that took
+  // the save, so other instances may serve the old answer for up to CURRENT_TTL_MS
+  // (plus the browser's max-age below).
   app.get('/api/current-show', limiter(60, 60 * 1000), wrap(async (req, res) => {
     const value = await currentShow();
-    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.setHeader('Cache-Control', 'public, max-age=10');
     res.json(value);
   }));
 
@@ -206,12 +210,34 @@ export function createApp({ store, files }) {
     // Anyone can type any address here, so the show team hears about the request only once
     // someone at that address confirms it. If the confirmation cannot be emailed, they hear
     // now, with the address marked unverified.
+    // The email goes to whatever address was typed, so it carries nothing the caller wrote, and
+    // all sign-ups together get only so many a day. Over that, the request is kept (the upload
+    // page lists it as unconfirmed) and the show team is told once.
+    if (!takeConfirm()) {
+      if (!confirms.told) {
+        confirms.told = true;
+        console.warn(JSON.stringify({ msg: 'sign-up confirmation cap reached', max: registerMaxConfirms }));
+        if (config.notifyEmail) await sendMail({ to: config.notifyEmail, subject: 'Altered: too many sign-ups today',
+          text: `More than ${registerMaxConfirms} station sign-ups came in to one server instance within a day, so it is not sending confirmation emails for now. Check the new requests on ${config.siteUrl}/upload.html before approving any.` });
+      }
+      return res.status(201).json({ ok: true, confirm_sent: false });
+    }
     const t = sign({ sub: id, p: 'register', e: email, c: station.created_at }, REGISTER_TTL);
     const sent = await sendMail({ to: email, subject: 'Confirm your email for the Altered station portal',
-      text: `${call} asked for an Altered with Fletcher Ford station login with this email address.\n\nConfirm within two weeks so the show team can approve it:\n\n${config.siteUrl}/affiliates.html#confirm=${t}\n\nIf you did not ask for this, ignore this email.` });
+      text: `Someone asked for an Altered with Fletcher Ford station login with this email address.\n\nConfirm within two weeks so the show team can approve it:\n\n${config.siteUrl}/affiliates.html#confirm=${t}\n\nIf you did not ask for this, ignore this email.` });
     if (!sent) await notifyRequest(station, false);
     res.status(201).json({ ok: true, confirm_sent: !!sent });
   }));
+
+  // Sign-up confirmation emails sent in the current window. In memory, so each instance
+  // counts its own (the service-wide limit is this times the number of instances).
+  let confirms = { since: 0, n: 0, told: false };
+  function takeConfirm() {
+    const now = Date.now();
+    if (now - confirms.since >= REGISTER_WINDOW_MS) confirms = { since: now, n: 0, told: false };
+    if (confirms.n >= registerMaxConfirms) return false;
+    confirms.n++; return true;
+  }
 
   async function notifyRequest(s, verified) {
     if (!config.notifyEmail) return;
@@ -238,13 +264,14 @@ export function createApp({ store, files }) {
     // Compare against a dummy hash when the account is missing so timing does not reveal it.
     const ok = await checkPassword(String(b.password || ''), s ? s.password_hash : '$2a$11$C6UzMDM.H6dfI/f/IKcEeO5uYQq9sNnS9Lr7hVY3ZV0JbWcP1W1yS');
     // After too many wrong passwords the account is locked for a while, whichever addresses
-    // they came from. While locked every password gets the same answer, so guessing on
-    // during the lock learns nothing.
+    // they came from. The lock only turns away wrong passwords: the right one still gets in,
+    // so strangers cannot keep a station (or the show team) out by sending bad passwords.
+    // Guessing is slowed by the per-address limiter above, not by the lock.
     const locked = s && Date.parse(s.login_locked_until || 0) > Date.now();
-    if (locked) return bad(res, 429, 'Too many wrong passwords for this login. Wait 15 minutes, or reset the password.');
+    if (locked && !ok) return bad(res, 429, 'Too many wrong passwords for this login. Wait 15 minutes, or reset the password.');
     if (s && !ok) await store.loginFailed(s.id, LOGIN_MAX_FAILS, LOGIN_LOCK_MS);
     if (!s || !ok) return bad(res, 401, 'That email and password do not match.');
-    if (s.login_fails) await store.updateStation(s.id, { login_fails: 0 });
+    if (s.login_fails || locked) await store.updateStation(s.id, { login_fails: 0, login_locked_until: null });
     res.json({ token: session(s), station: publicStation(s) });
   }));
 
@@ -336,6 +363,11 @@ export function createApp({ store, files }) {
     // sends a fresh link, but not more than once every ten minutes.
     if (!(s.approved || s.is_admin)) return bad(res, 403, 'Your access is waiting for approval.');
     if (e === s.delivery_email_pending && Date.now() - Date.parse(s.delivery_sent_at || 0) < 10 * 60 * 1000) { await save(); return done(); }
+    // Without email nothing can be confirmed, so say so before using up a send.
+    if (!mailEnabled() && process.env.NODE_ENV !== 'test') {
+      await save();
+      return bad(res, 503, 'Changing the delivery email needs email to be turned on. Email info@alteredradio.com and we will change it for you.');
+    }
     // However many addresses are tried, a station gets only a few confirmation emails a day.
     // Counted before sending (a failed send counts too), in one step in the store.
     if (!(await store.countDeliverySend(s.id, DELIVERY_MAX_SENDS, DELIVERY_WINDOW_MS))) {
