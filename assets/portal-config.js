@@ -3,5 +3,5 @@
 // "being set up" notice and the home page keeps its built-in text.
 // Example: "https://altered-portal-123456789.us-east1.run.app"
 window.ALTERED_CONFIG = {
-  API_BASE: ""
+  API_BASE: "https://altered-portal-lkiimm4gma-ue.a.run.app"
 };
