@@ -165,6 +165,8 @@ test('IPv6 callers count per /64, IPv4 per address', () => {
   assert.notEqual(clientKey('2001:db8:1:3::1'), clientKey('2001:db8:1:2::1'));
   assert.equal(clientKey('203.0.113.9'), '203.0.113.9');
   assert.equal(clientKey('::ffff:203.0.113.9'), '::ffff:203.0.113.9');
+  assert.equal(clientKey('2001:DB8:0001:0002:ffff::1', 48), '2001:db8:1::/48');
+  assert.equal(clientKey('2001:db8:1:2::1', 48), clientKey('2001:db8:1:ffff::1', 48));
   const { hit } = fakeLimiter(2, { now: () => 0 });
   hit('2001:db8:1:2::a'); hit('2001:db8:1:2::b');
   assert.equal(hit('2001:db8:1:2::c'), 429, 'rotating within a /64 does not get a new count');
@@ -353,7 +355,7 @@ test('the public site sees only the show on the air', async () => {
   assert.equal(cur.data.number, 101);
   assert.equal(cur.data.breaks.length, 8);
   assert.equal('file_name' in cur.data.breaks[0], false);
-  assert.equal(cur.headers.get('cache-control'), 'public, max-age=30');
+  assert.equal(cur.headers.get('cache-control'), 'public, max-age=10');
   // Saving a show drops the kept copy, so an edit shows up at once.
   await call('PUT', '/api/admin/shows/101', { token: admin, body: { title: 'Plan Changed', air_date: day(-2), summary: 'Sum' } });
   assert.equal((await call('GET', '/api/current-show')).data.title, 'Plan Changed');
@@ -431,29 +433,223 @@ test('a new request is shown to the show team only once its email is confirmed',
   assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, false);
 });
 
-test('ten wrong passwords lock a login for 15 minutes, whatever address they come from', async () => {
+test('a locked login lets in only a browser that login trusts, and ignores everyone else', async () => {
   const f = await freshWithAdmin();
   const { id } = await f.station('pat@example.com');
-  const from = (i) => ({ 'X-Forwarded-For': `198.51.100.${i}` });
-  const login = (password, i, email = 'pat@example.com') => call('POST', '/api/login', { at: f.at, headers: from(i), body: { email, password } });
-  assert.equal((await login('wrong-pass', 0)).status, 401);
-  assert.equal((await login('password1', 0)).status, 200, 'a right password clears the count');
-  for (let i = 1; i <= 10; i++) assert.equal((await login('wrong-pass', i)).status, 401);
-  const right = await login('password1', 11), wrong = await login('wrong-pass', 12);
-  assert.equal(right.status, 429, 'locked even with the right password');
-  assert.deepEqual([wrong.status, wrong.data], [right.status, right.data], 'a guess during the lock learns nothing');
-  for (let i = 1; i <= 11; i++) assert.equal((await login('wrong-pass', 20 + i, 'nobody@example.com')).status, 401);
+  await f.station('lee@example.com');
+  let ip = 0;
+  const login = (password, { email = 'pat@example.com', device, cookie } = {}) => call('POST', '/api/login', { at: f.at,
+    headers: { 'X-Forwarded-For': `198.51.${Math.floor(++ip / 250)}.${ip % 250}`, ...(cookie ? { Cookie: cookie } : {}) }, body: { email, password, device } });
+  const lockedUntil = async (who = id) => Date.parse((await f.store.getStation(who)).login_locked_until || 0);
+  const first = await login('password1');
+  assert.equal(first.status, 200);
+  let dev = first.data.device;
+  assert.match(dev, /^[\w-]+\.[\w-]+$/);
+  const cookie = first.headers.get('set-cookie');
+  assert.match(cookie, new RegExp(`^altered_device=${dev}; Max-Age=7776000; Path=/api/login; HttpOnly; Secure; SameSite=Lax$`));
+  const n = JSON.parse(Buffer.from(dev.split('.')[0], 'base64url').toString()).n;
+  const stored = JSON.stringify(await f.store.getStation(id));
+  assert.ok(n.length >= 20 && !stored.includes(n) && !stored.includes(dev), 'only a hash of the device value is stored');
+  const lee = (await login('password1', { email: 'lee@example.com' })).data.device;
+  // Lock it from many addresses.
+  for (let i = 0; i < 10; i++) assert.equal((await login('wrong-pass')).status, 401);
+  const wrong = await login('wrong-pass'), right = await login('password1');
+  assert.equal(right.status, 429, 'the right password without a trusted device is refused during the lock');
+  assert.deepEqual([wrong.status, wrong.data], [right.status, right.data], 'and learns nothing from the answer');
+  assert.equal((await login('password1', { device: lee })).status, 429, "another login's device token does not unlock this one");
+  assert.equal((await login('password1', { device: 'made-up' })).status, 429);
+  assert.equal((await login('password1', { cookie: `altered_device=${lee}` })).status, 429, 'not as a cookie either');
+  const back = await login('password1', { device: dev });
+  assert.equal(back.status, 200, 'a trusted device gets in during the lock');
+  const devCount = (await f.store.getStation(id)).devices.length;
+  dev = back.data.device;
+  assert.equal(JSON.parse(Buffer.from(dev.split('.')[0], 'base64url').toString()).n, n, 'and stays the same device, good for longer');
+  assert.equal('devices' in back.data.station, false, 'device hashes are never shown');
+  assert.ok(await lockedUntil() > Date.now(), 'the lock stays for everyone else');
+  assert.equal((await login('password1')).status, 429);
+  assert.equal((await login('password1', { cookie: `other=1; altered_device=${dev}` })).status, 200, 'the token also works as the cookie');
+  assert.equal((await f.store.getStation(id)).devices.length, devCount, 'using a device adds no new one');
+  // Without a trusted device, tries during a lock leave no trace, right or wrong.
+  const state = async () => { const x = await f.store.getStation(id); return [x.login_fails, x.login_locks, x.login_locked_until]; };
+  const none = await state();
+  for (let i = 0; i < 9; i++) assert.equal((await login('wrong-pass')).status, 429);
+  assert.equal((await login('password1')).status, 429);
+  const nineAndOne = await state();
+  for (let i = 0; i < 10; i++) assert.equal((await login('wrong-pass')).status, 429);
+  assert.deepEqual([nineAndOne, await state()], [none, none], '9 wrong and 1 right, 10 wrong, and no tries all leave the same state');
+  // A new lock soon after the last one ends lasts twice as long.
   await f.store.updateStation(id, { login_locked_until: new Date(Date.now() - 1000).toISOString() });
-  assert.equal((await login('password1', 40)).status, 200, 'the lock ends');
-  // A password reset lifts a lock and proves the login email.
-  for (let i = 1; i <= 10; i++) await login('wrong-pass', 50 + i);
-  assert.equal((await login('password1', 61)).status, 429);
+  for (let i = 0; i < 10; i++) assert.equal((await login('wrong-pass')).status, 401);
+  const s = await f.store.getStation(id);
+  assert.equal(s.login_locks, 2);
+  assert.ok(Date.parse(s.login_locked_until) - Date.now() > 29 * 60 * 1000, 'the lock grew to 30 minutes');
+  // A trusted device can still be used, but not to guess: after 5 wrong passwords it is no longer trusted.
+  for (let i = 0; i < 5; i++) assert.equal((await login('wrong-pass', { device: dev })).status, 401);
+  assert.equal((await login('password1', { device: dev })).status, 429);
+  // The lock ends by itself, and a right password then clears the streak.
+  await f.store.updateStation(id, { login_locked_until: new Date(Date.now() - 1000).toISOString() });
+  assert.equal((await login('password1')).status, 200, 'the lock ends');
+  assert.equal((await f.store.getStation(id)).login_locks, 0);
+  for (let i = 0; i < 11; i++) assert.equal((await login('wrong-pass', { email: 'nobody@example.com' })).status, 401, 'unknown emails are never locked');
+  // A password reset lifts a lock and forgets the devices trusted before it.
+  for (let i = 0; i < 10; i++) await login('wrong-pass');
+  const old = (await f.store.getStation(id)).devices.length;
+  assert.ok(old >= 1);
   outbox.length = 0;
   await call('POST', '/api/password/forgot', { at: f.at, body: { email: 'pat@example.com' } });
   const reset = await call('POST', '/api/password/reset', { at: f.at, body: { token: outbox[0].text.match(/#reset=(\S+)/)[1], password: 'password2' } });
   assert.equal(reset.status, 200);
   assert.equal(reset.data.station.email_verified, true);
-  assert.equal((await login('password2', 62)).status, 200);
+  assert.equal((await f.store.getStation(id)).devices.length, 1, 'only the browser that reset it is trusted');
+  assert.equal((await login('wrong-pass')).status, 401, 'the reset lifted the lock');
+  assert.equal((await login('password2', { device: reset.data.device })).status, 200);
+});
+
+test('device tokens expire, are capped per login, and stop guessing even when sent all at once', async () => {
+  const f = await freshWithAdmin();
+  const { id } = await f.station('max@example.com');
+  let ip = 0;
+  const login = (password, device) => call('POST', '/api/login', { at: f.at, headers: { 'X-Forwarded-For': `203.0.${Math.floor(++ip / 250)}.${ip % 250}` }, body: { email: 'max@example.com', password, device } });
+  const tokens = [];
+  for (let i = 0; i < 12; i++) tokens.push((await login('password1')).data.device);
+  assert.equal((await f.store.getStation(id)).devices.length, 10, 'at most 10 devices per login');
+  // Wrong passwords sent at the same time all count: exactly 10 get the normal answer.
+  const burst = await Promise.all(Array.from({ length: 15 }, () => login('wrong-pass')));
+  assert.deepEqual(burst.map((r) => r.status).sort(), [...Array(10).fill(401), ...Array(5).fill(429)]);
+  assert.equal((await login('password1', tokens[0])).status, 429, 'the oldest device was dropped');
+  assert.equal((await login('password1', tokens[11])).status, 200);
+  // A stolen token cannot be used to guess, even with all the guesses at once.
+  const guesses = await Promise.all(Array.from({ length: 12 }, () => login('wrong-pass', tokens[11])));
+  assert.equal(guesses.filter((r) => r.status === 401).length, 5);
+  assert.equal((await f.store.getStation(id)).devices.length, 9, 'the device was dropped');
+  // An expired device is not trusted.
+  const s = await f.store.getStation(id);
+  await f.store.updateStation(id, { devices: s.devices.map((d) => ({ ...d, exp: new Date(Date.now() - 1000).toISOString() })) });
+  assert.equal((await login('password1', tokens[10])).status, 429);
+  // However long the streak, a lock is at most a day.
+  await f.store.updateStation(id, { login_locks: 40, login_fails: 9, login_locked_until: new Date(Date.now() - 1000).toISOString() });
+  await login('wrong-pass');
+  const left = Date.parse((await f.store.getStation(id)).login_locked_until) - Date.now();
+  assert.ok(left > 23.9 * 3600 * 1000 && left <= 24 * 3600 * 1000, 'capped at 24 hours');
+});
+
+test('the show team login is not exempt: during a lock only its trusted devices get in', async () => {
+  const f = await freshWithAdmin();
+  let ip = 0;
+  const login = (password, device) => call('POST', '/api/login', { at: f.at, headers: { 'X-Forwarded-For': `192.0.2.${++ip}` }, body: { email: 'boss@example.com', password, device } });
+  const trusted = (await login('password1')).data.device;
+  for (let i = 0; i < 10; i++) await login('wrong-pass');
+  assert.equal((await login('password1')).status, 429, 'the show team password alone does not get past the lock');
+  const ok = await login('password1', trusted);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.station.is_admin, true);
+});
+
+test('the login limit counts IPv6 callers per /48', async () => {
+  const at = await freshApp();
+  for (let i = 0; i < 10; i++) {
+    const r = await call('POST', '/api/login', { at, headers: { 'X-Forwarded-For': `2001:db8:7:${i.toString(16)}::1` }, body: { email: 'x@example.com', password: 'wrong-pass' } });
+    assert.equal(r.status, 401);
+  }
+  assert.equal((await call('POST', '/api/login', { at, headers: { 'X-Forwarded-For': '2001:db8:7:ffff::2' }, body: { email: 'x@example.com', password: 'wrong-pass' } })).status, 429, 'a new /64 in the same /48 shares the count');
+  assert.equal((await call('POST', '/api/login', { at, headers: { 'X-Forwarded-For': '2001:db8:8::1' }, body: { email: 'x@example.com', password: 'wrong-pass' } })).status, 401, 'another /48 has its own');
+});
+
+test('a trusted browser is limited per device, not by a shared address', async () => {
+  const f = await freshWithAdmin();
+  await f.station('ann@example.com');
+  const shared = { 'X-Forwarded-For': '2001:db8:aa:1::1' };
+  const login = (password, device, headers = shared) => call('POST', '/api/login', { at: f.at, headers, body: { email: 'ann@example.com', password, device } });
+  const dev = (await login('password1', undefined, { 'X-Forwarded-For': '198.51.100.200' })).data.device;
+  // A neighbour in the same /48 uses up the address's tries (on another login, so ann is not locked).
+  for (let i = 0; i < 10; i++) await call('POST', '/api/login', { at: f.at, headers: { 'X-Forwarded-For': `2001:db8:aa:${i + 2}::9` }, body: { email: 'nobody@example.com', password: 'wrong-pass' } });
+  const used = await login('password1');
+  assert.deepEqual([used.status, used.data.error], [429, 'Too many tries. Wait a few minutes and try again.'], 'the shared address is used up');
+  const ok = await login('password1', dev);
+  assert.equal(ok.status, 200, 'the trusted browser still gets in');
+  // A forged token does not escape the address limit.
+  const [body, mac] = ok.data.device.split('.');
+  const payload = JSON.parse(Buffer.from(body, 'base64url').toString());
+  const forged = Buffer.from(JSON.stringify({ ...payload, n: 'x' })).toString('base64url') + '.' + mac;
+  assert.deepEqual([(await login('password1', forged)).data.error], [used.data.error]);
+  // Nor does a signed token the login no longer trusts: it cannot be used to make new devices.
+  const st = await f.store.getStation(ok.data.station.id);
+  await f.store.updateStation(st.id, { devices: [] });
+  const dropped = await login('password1', dev);
+  assert.deepEqual([dropped.status, dropped.data.error], [429, used.data.error], 'charged to the address, which is used up');
+  await f.store.updateStation(st.id, { devices: st.devices });
+  // A device has its own count, wherever its tries come from.
+  let t = ok.data.device;
+  for (let i = 0; i < 8; i++) { const r = await login('password1', t, { 'X-Forwarded-For': `192.0.2.${i}` }); assert.equal(r.status, 200); t = r.data.device; }
+  assert.equal((await login('password1', t, { 'X-Forwarded-For': '192.0.2.99' })).status, 429, '10 tries per device per 15 minutes');
+});
+
+test('one address gets at most 20 sign-ups a day', async () => {
+  let now = Date.now();
+  const st = await makeStore();
+  const srv = createApp({ store: st, files: await makeFiles(), clock: () => now }).listen(0);
+  test.after(() => srv.close());
+  const at = `http://127.0.0.1:${srv.address().port}`;
+  let i = 0;
+  const reg = (ip = '203.0.113.50') => call('POST', '/api/register', { at, headers: { 'X-Forwarded-For': ip }, body: { email: `d${++i}@example.com`, password: 'password1', call_letters: 'wday', market: 'Joliet' } });
+  for (let round = 0; round < 2; round++) {
+    for (let k = 0; k < 10; k++) assert.equal((await reg()).status, 201);
+    now += 16 * 60 * 1000;
+  }
+  assert.equal((await reg()).status, 429, 'the 21st in a day is refused');
+  assert.equal((await reg('203.0.113.51')).status, 201, 'other addresses are not affected');
+  now += 24 * 3600 * 1000;
+  assert.equal((await reg()).status, 201, 'a day later it works again');
+});
+
+test('the per-address limit still stops guessing from one client, right password or not', async () => {
+  const f = await freshWithAdmin();
+  await f.station('kim@example.com');
+  const login = (password) => call('POST', '/api/login', { at: f.at, headers: { 'X-Forwarded-For': '203.0.113.9' }, body: { email: 'kim@example.com', password } });
+  for (let i = 0; i < 10; i++) assert.notEqual((await login('wrong-pass')).status, 200);
+  assert.equal((await login('password1')).status, 429, 'one client gets 10 tries per 15 minutes');
+});
+
+test('the sign-up email does not repeat what the caller typed, and is capped per day', async (t) => {
+  const before = config.notifyEmail;
+  config.notifyEmail = 'team@example.com';
+  t.after(() => { config.notifyEmail = before; });
+  const st = await makeStore();
+  const srv = createApp({ store: st, files: await makeFiles(), registerMaxConfirms: 2 }).listen(0);
+  test.after(() => srv.close());
+  const at = `http://127.0.0.1:${srv.address().port}`;
+  const reg = (i) => call('POST', '/api/register', { at, headers: { 'X-Forwarded-For': `192.0.2.${i}` }, body: { email: `s${i}@example.com`, password: 'password1', call_letters: 'BUY CHEAP PILLS', market: 'Spam' } });
+  outbox.length = 0;
+  assert.equal((await reg(1)).data.confirm_sent, true);
+  assert.doesNotMatch(outbox[0].text, /PILLS/i, 'the call letters are not in the email');
+  assert.match(outbox[0].text, /^Someone asked for an Altered/);
+  assert.equal((await reg(2)).data.confirm_sent, true);
+  outbox.length = 0;
+  const warn = console.warn;
+  console.warn = () => {};
+  let over, again;
+  try { over = await reg(3); again = await reg(4); } finally { console.warn = warn; }
+  assert.deepEqual([over.status, over.data.confirm_sent, again.status, again.data.confirm_sent], [201, false, 201, false], 'requests are kept, not emailed');
+  assert.deepEqual(outbox.map((m) => m.to), [['team@example.com']], 'the team hears once, nobody else is emailed');
+  assert.match(outbox[0].subject, /too many sign-ups/);
+  assert.ok((await st.listStations()).some((s) => s.email === 's4@example.com'), 'the request over the cap is saved');
+});
+
+test('without email, a new delivery address is refused before it uses up a send', async () => {
+  const f = await freshWithAdmin();
+  const { id, token } = await f.station('nomail@example.com', { approve: true });
+  const env = process.env.NODE_ENV, key = config.resendApiKey;
+  process.env.NODE_ENV = 'production'; // outside tests, no RESEND_API_KEY means email is off
+  config.resendApiKey = ''; // never send for real, even if the machine running the tests has a key
+  let r;
+  try { r = await call('PATCH', '/api/me', { at: f.at, token, body: { auto_delivery: false, delivery_email: 'elsewhere@example.com' } }); }
+  finally { process.env.NODE_ENV = env; config.resendApiKey = key; }
+  assert.equal(r.status, 503);
+  assert.match(r.data.error, /needs email to be turned on/);
+  const s = await f.store.getStation(id);
+  assert.equal(s.delivery_sends, undefined, 'no send was counted');
+  assert.equal(s.delivery_email_pending ?? null, null);
+  assert.equal(s.auto_delivery, false, 'other settings in the same save still stick');
 });
 
 test('a station gets at most five delivery confirmation emails a day', async () => {
@@ -464,6 +660,7 @@ test('a station gets at most five delivery confirmation emails a day', async () 
     const r = await call('PATCH', '/api/me', { at: f.at, token, body: { delivery_email: `a${i}@example.com` } });
     assert.equal(r.data.confirm_sent, true, `email ${i} is sent`);
   }
+  assert.doesNotMatch(outbox[0].text, /WTST/, 'the confirmation does not carry the call letters the station typed');
   const over = await call('PATCH', '/api/me', { at: f.at, token, body: { auto_delivery: false, delivery_email: 'a6@example.com' } });
   assert.equal(over.status, 429);
   assert.equal(outbox.length, 5);

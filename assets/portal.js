@@ -9,8 +9,24 @@
   A.token = function () { try { return localStorage.getItem(KEY) || ''; } catch (e) { return A._t || ''; } };
   A.setToken = function (t) { A._t = t || ''; try { t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY); } catch (e) {} };
 
+  // Device tokens: the service hands one out with every login, per email, so this browser can
+  // still log in while someone else's wrong passwords have that login locked.
+  var DKEY = 'altered_devices';
+  function devices() { try { return JSON.parse(localStorage.getItem(DKEY) || '{}') || {}; } catch (e) { return {}; } }
+  function keepDevice(email, t) {
+    var d = devices(), keys;
+    delete d[email]; d[email] = t; // newest last
+    keys = Object.keys(d);
+    while (keys.length > 10) delete d[keys.shift()];
+    try { localStorage.setItem(DKEY, JSON.stringify(d)); } catch (e) {}
+  }
+
   // Call the portal service. Returns the JSON answer, or throws an Error with a plain message.
   A.api = async function (method, path, body) {
+    if (path === '/api/login' && body && body.email) {
+      var dev = devices()[String(body.email).trim().toLowerCase()];
+      if (dev) body = Object.assign({}, body, { device: dev });
+    }
     var opt = { method: method, headers: {} };
     if (A.token()) opt.headers.Authorization = 'Bearer ' + A.token();
     if (body instanceof FormData) opt.body = body;
@@ -21,6 +37,7 @@
     var data = null;
     try { data = await r.json(); } catch (e) {}
     if (!r.ok) { var err = new Error((data && data.error) || 'Something went wrong. Please try again.'); err.status = r.status; throw err; }
+    if (data && data.device && data.station && data.station.email) keepDevice(data.station.email, data.device);
     return data;
   };
 
