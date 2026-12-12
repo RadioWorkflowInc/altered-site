@@ -433,7 +433,7 @@ test('a new request is shown to the show team only once its email is confirmed',
   assert.equal((await list()).find((s) => s.email === 'new@example.com').email_verified, false);
 });
 
-test('a locked login lets in only a browser that login trusts, and guessing on makes the lock longer', async () => {
+test('a locked login lets in only a browser that login trusts, and ignores everyone else', async () => {
   const f = await freshWithAdmin();
   const { id } = await f.station('pat@example.com');
   await f.station('lee@example.com');
