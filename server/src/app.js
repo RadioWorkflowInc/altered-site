@@ -6,6 +6,7 @@ import archiver from 'archiver';
 import { config } from './config.js';
 import { sign, verify, hashPassword, checkPassword, safeEqual, stationId } from './auth.js';
 import { sendMail, mailEnabled } from './mail.js';
+import { agreementTerms, agreementView, completedAgreementText, parseApplication } from './agreement.js';
 
 const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
@@ -49,10 +50,21 @@ function publicStation(s) {
     id: s.id, email: s.email, call_letters: s.call_letters, market: s.market, format: s.format,
     contact_name: s.contact_name, auto_delivery: !!s.auto_delivery, delivery_email: confirmedDelivery(s), delivery_email_pending: s.delivery_email_pending || null,
     approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at,
+    station_name: s.station_name || '', licensee: s.licensee || '', city: s.city || '', air_day: s.air_day || '', air_time: s.air_time || '',
+    // The signature image itself is only sent by the agreement routes.
+    agreement: s.agreement ? { version: s.agreement.version, signed_name: s.agreement.signed_name, signed_title: s.agreement.signed_title, signed_at: s.agreement.signed_at } : null,
+    approved_at: s.approved_at || null,
     // Only true once someone at the login address pressed the link in the welcome email
     // (or used a password reset sent there). Older logins never proved it.
     email_verified: s.email_verified === true
   };
+}
+// What the show team sees about a station: the application as well.
+function adminStation(s) {
+  return { ...publicStation(s), address: s.address || '', website: s.website || '',
+    program_director: s.program_director || null, traffic_director: s.traffic_director || null,
+    additional_stations: s.additional_stations || [], signed_ip: s.agreement ? s.agreement.ip : null,
+    delivery_method: s.delivery_method || 'portal' };
 }
 function publicShow(s) {
   return {
@@ -117,7 +129,7 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now,
 
 const tooMany = (res) => res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
 
-export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now }) {
+export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now, requireAgreement = config.requireAgreement }) {
   const app = express();
   // Cloud Run has exactly one proxy in front (the Google front end), which appends the
   // real client address to X-Forwarded-For. Trust that one hop only; anything further
@@ -241,7 +253,16 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     if (password.length < 8 || password.length > 200) return bad(res, 400, 'Choose a password of 8 characters or more.');
     const call = str(b.call_letters, 20).toUpperCase(), market = str(b.market, 80);
     if (!call || !market) return bad(res, 400, 'Call letters and market are required.');
+    // The affiliation agreement, signed on screen as part of the application. The time and
+    // address recorded with the signature are the server's, not anything the page sent.
+    let application = null;
+    if (b.application || requireAgreement) {
+      const parsed = parseApplication(b.application, { ip: req.ip, now: Date.now() });
+      if (parsed.error) return bad(res, 400, parsed.error);
+      application = parsed.application;
+    }
     const station = {
+      ...(application || {}),
       // Tokens carry pw_v. Starting it at the clock (not 0) means tokens from a login that was
       // deleted earlier never work on a new login at the same address.
       email, password_hash: await hashPassword(password), pw_v: Date.now(),
@@ -524,10 +545,30 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     zip.finalize().catch(() => {}); // failures are handled by the pipeline above
   }));
 
+  // The agreement's wording, for the application page. Public: it is the same for everyone.
+  app.get('/api/agreement-terms', limiter(60, 60 * 1000), (req, res) => {
+    res.set('Cache-Control', 'public, max-age=300');
+    res.json({ ...agreementTerms(), required: requireAgreement });
+  });
+
+  // A station's own completed agreement (works before approval, so they can see what they signed).
+  app.get('/api/agreement', auth, wrap(async (req, res) => {
+    const view = agreementView(req.station);
+    if (!view) return bad(res, 404, 'There is no signed agreement on this login.');
+    res.json({ agreement: view });
+  }));
+
   // ---- show team ----
+  app.get('/api/admin/stations/:id/agreement', auth, admin, wrap(async (req, res) => {
+    const s = await store.getStation(req.params.id);
+    const view = s ? agreementView(s) : null;
+    if (!view) return bad(res, 404, 'This station has no signed agreement.');
+    res.json({ agreement: { ...view, signed_ip: s.agreement.ip, email: s.email } });
+  }));
+
   app.get('/api/admin/stations', auth, admin, wrap(async (req, res) => {
     const list = (await store.listStations()).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-    res.json({ stations: list.map(publicStation), mail_enabled: mailEnabled() });
+    res.json({ stations: list.map(adminStation), mail_enabled: mailEnabled(), agreement_required: requireAgreement });
   }));
 
   app.patch('/api/admin/stations/:id', auth, admin, wrap(async (req, res) => {
@@ -539,12 +580,20 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     if (want && !s.approved && s.email_verified !== true && (req.body || {}).force !== true) {
       return bad(res, 409, 'This station has not confirmed its email address. Check with the station, then approve anyway.');
     }
-    await store.updateStation(s.id, { approved: want });
-    if (want && !s.approved) {
-      await sendMail({ to: s.email, subject: 'Your Altered station login is on',
-        text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.\n\nFletcher Ford\nAltered with Fletcher Ford` });
+    // Approval is the Network's countersignature, so there has to be a signed agreement to approve.
+    if (want && !s.approved && requireAgreement && !s.agreement) {
+      return bad(res, 409, 'This station has not signed the affiliation agreement. Ask them to apply again on the Become an Affiliate page.');
     }
-    res.json({ station: publicStation({ ...s, approved: want }) });
+    const patch = { approved: want };
+    if (want && !s.approved) patch.approved_at = new Date().toISOString();
+    await store.updateStation(s.id, patch);
+    const after = { ...s, ...patch };
+    if (want && !s.approved) {
+      const copy = after.agreement ? `\n\nYour completed agreement is below, and you can view it any time after you log in.\n\n${completedAgreementText(after)}` : '';
+      await sendMail({ to: s.email, subject: 'Your Altered station login is on',
+        text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.\n\nFletcher Ford\nAltered with Fletcher Ford${copy}` });
+    }
+    res.json({ station: adminStation(after) });
   }));
 
   // Decline a request, or remove a station login altogether. Its sessions stop working at once.

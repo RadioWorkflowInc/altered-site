@@ -13,6 +13,7 @@ process.env.SESSION_SECRET = 'test-secret-test-secret-test-secret-123';
 process.env.ADMIN_SETUP_KEY = 'test-setup-key';
 process.env.ALLOWED_ORIGINS = 'https://www.alteredradio.com';
 process.env.TIME_ZONE = 'America/Chicago';
+process.env.REQUIRE_AGREEMENT = 'false'; // the older tests sign up without the agreement; the agreement tests turn it on per app
 
 const { createApp, limiter, clientKey } = await import('../src/app.js');
 const { makeStore } = await import('../src/store.js');
@@ -756,4 +757,103 @@ test('removing access and resetting a password end old logins', async () => {
   const sam = (await call('GET', '/api/admin/stations', { token: admin })).data.stations.find((s) => s.email === 'sam@example.com');
   await call('PATCH', '/api/admin/stations/' + sam.id, { token: admin, body: { approved: false } });
   assert.equal((await call('GET', '/api/shows', { token: station })).status, 403);
+});
+
+// ---- affiliation agreement ----
+const PNG_SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const application = (over = {}) => ({
+  station_name: 'Test 99', licensee: 'Test Radio LLC', address: '1 Main St, Aurora, IL', city: 'Aurora, IL', website: 'https://example.com',
+  air_day: 'Sunday', air_time: '9:00 am', program_director: { name: 'Pat', email: 'PD@example.com', phone: '555-0100' }, traffic_director: { name: 'Lee' },
+  additional_stations: [{ call_letters: 'wtwo', city: 'Elgin, IL', market: 'Elgin', air_day: 'Sunday', air_time: '8:00 AM' }, {}],
+  agree: true, signed_name: 'Sam Signer', signed_title: 'General Manager', signature: PNG_SIG, agreement_version: '2026-12', ...over });
+async function agreementApp() {
+  const st = await makeStore();
+  const srv = createApp({ store: st, files: await makeFiles(), requireAgreement: true }).listen(0);
+  test.after(() => srv.close());
+  const at = `http://127.0.0.1:${srv.address().port}`;
+  const admin = (await call('POST', '/api/admin/bootstrap', { at, body: { email: 'boss@example.com', password: 'password1', key: 'test-setup-key' } })).data.token;
+  // Each try comes from its own address unless a test names one, so the sign-up limiter stays out of the way.
+  let n = 0;
+  const reg = (email, app, extra = {}, ip) => call('POST', '/api/register', { at, headers: { 'X-Forwarded-For': ip || `203.0.113.${++n}` }, body: { email, password: 'password1', call_letters: 'wsig', market: 'Aurora', application: app, ...extra } });
+  const idOf = async (email) => (await call('GET', '/api/admin/stations', { at, token: admin })).data.stations.find((s) => s.email === email);
+  return { at, admin, reg, idOf, store: st };
+}
+
+test('agreement: terms are public and carry the current clock and name', async () => {
+  const f = await agreementApp();
+  const t = (await call('GET', '/api/agreement-terms', { at: f.at })).data;
+  assert.equal(t.required, true);
+  assert.equal(t.version, '2026-12');
+  assert.match(t.title, /^Altered with Fletcher Ford/);
+  assert.ok(t.station_terms.some((x) => x.includes('3 minutes per hour') && x.includes('6 minutes of local inventory')));
+  assert.ok(![...t.station_terms, ...t.network_terms, ...t.general_terms, t.title].some((x) => /ALTered|4 minutes|8 minutes/.test(x)));
+});
+
+test('agreement: an application must be complete and signed', async () => {
+  const f = await agreementApp();
+  assert.equal((await f.reg('a@example.com', undefined)).status, 400);
+  const cases = { licensee: '', city: '', air_day: 'Funday', air_time: '25:00', agree: false, signed_name: '', signed_title: '', signature: '',
+    agreement_version: '2025-01' };
+  for (const [k, v] of Object.entries(cases)) {
+    const r = await f.reg('a@example.com', application({ [k]: v }));
+    assert.equal(r.status, 400, k + ' should be refused');
+  }
+  assert.equal((await f.reg('a@example.com', application({ signature: 'data:image/svg+xml;base64,AAAA' }))).status, 400);
+  assert.equal((await f.reg('a@example.com', application({ signature: 'data:image/png;base64,' + 'A'.repeat(70000) }))).status, 400);
+  assert.equal((await f.reg('a@example.com', application({ program_director: { email: 'nope' } }))).status, 400);
+  assert.equal((await f.reg('a@example.com', application({ additional_stations: [{ call_letters: 'wtwo' }] }))).status, 400);
+  assert.equal(await f.idOf('a@example.com'), undefined, 'nothing was saved by a refused application');
+  assert.equal((await f.reg('ftp@example.com', application({ delivery_method: 'ftp' }))).status, 201);
+  assert.equal((await f.idOf('ftp@example.com')).delivery_method, 'ftp');
+  assert.equal((await f.reg('odd@example.com', application({ delivery_method: 'carrier pigeon' }))).status, 201);
+  assert.equal((await f.idOf('odd@example.com')).delivery_method, 'portal');
+});
+
+test('agreement: signing records server time and address, and approval countersigns', async () => {
+  const f = await agreementApp();
+  const before = Date.now();
+  // Fields the page might try to set for itself are ignored.
+  const r = await f.reg('gm@example.com', application({ agreement: { ip: '1.2.3.4', signed_at: '2000-01-01T00:00:00Z' }, approved: true, approved_at: '2000-01-01T00:00:00Z', is_admin: true }), { approved: true }, '198.51.100.7');
+  assert.equal(r.status, 201);
+  const row = await f.idOf('gm@example.com');
+  assert.equal(row.approved, false);
+  assert.equal(row.is_admin, false);
+  assert.equal(row.approved_at, null);
+  assert.equal(row.licensee, 'Test Radio LLC');
+  assert.equal(row.air_time, '9:00 AM');
+  assert.equal(row.program_director.email, 'pd@example.com');
+  assert.deepEqual(row.additional_stations.map((s) => s.call_letters), ['WTWO']);
+  assert.equal(row.signed_ip, '198.51.100.7');
+  assert.equal(row.delivery_method, 'portal', 'delivery defaults to the portal');
+  assert.equal(row.agreement.signed_name, 'Sam Signer');
+  assert.ok(Date.parse(row.agreement.signed_at) >= before);
+  assert.equal(row.agreement.signature, undefined, 'the station list does not carry signature images');
+
+  // The station can read what it signed before it is approved.
+  const token = (await call('POST', '/api/login', { at: f.at, body: { email: 'gm@example.com', password: 'password1' } })).data.token;
+  const mine = (await call('GET', '/api/agreement', { at: f.at, token })).data.agreement;
+  assert.equal(mine.signature, PNG_SIG);
+  assert.equal(mine.approved, false);
+  assert.equal(mine.signed_ip, undefined);
+  // Another station cannot read it; the show team can.
+  assert.equal((await call('GET', '/api/admin/stations/' + row.id + '/agreement', { at: f.at, token })).status, 403);
+  assert.equal((await call('GET', '/api/admin/stations/' + row.id + '/agreement', { at: f.at, token: f.admin })).data.agreement.signed_ip, '198.51.100.7');
+
+  outbox.length = 0;
+  const ok = await call('PATCH', '/api/admin/stations/' + row.id, { at: f.at, token: f.admin, body: { approved: true, force: true } });
+  assert.equal(ok.status, 200);
+  assert.ok(Date.parse(ok.data.station.approved_at) >= before);
+  const after = (await call('GET', '/api/agreement', { at: f.at, token })).data.agreement;
+  assert.equal(after.approved, true);
+  assert.ok(after.approved_at);
+});
+
+test('agreement: a login with no signed agreement cannot be approved', async () => {
+  const f = await agreementApp();
+  // A request saved before the agreement existed.
+  await f.store.createStation('old1', { email: 'old@example.com', password_hash: 'x', pw_v: 1, call_letters: 'WOLD', market: 'Joliet', approved: false, is_admin: false, email_verified: true, created_at: new Date().toISOString() });
+  const r = await call('PATCH', '/api/admin/stations/old1', { at: f.at, token: f.admin, body: { approved: true } });
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /has not signed the affiliation agreement/);
+  assert.equal((await f.store.getStation('old1')).approved, false);
 });

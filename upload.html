@@ -29,6 +29,7 @@ img{max-width:100%}
 <a href="playlist.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Favorite Tunes</a>
 <a href="stations.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">For Stations</a>
 <a href="team.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Team</a>
+<a href="affiliates.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Affiliate Login</a>
 </nav>
 <a href="stations.html" style="background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; font-size: 14px; padding: 13px 22px; border-radius: 12px">Carry the Show</a>
 </div>
@@ -68,7 +69,7 @@ img{max-width:100%}
 
 <aside class="p-side">
 <section class="p-card"><h2>Shows in the pipeline</h2><p class="p-muted p-small">Press a show to open it and change it.</p><ol class="p-list" id="pipe"></ol></section>
-<section class="p-card"><h2>Stations</h2><p class="p-muted p-small">New requests wait here until you approve them.</p><ul class="p-list" id="stations"></ul><p id="s-msg" class="p-msg" role="status"></p></section>
+<section class="p-card"><h2>Stations</h2><p class="p-muted p-small">New applications wait here until you approve them. Approving countersigns the station's agreement and turns on its login.</p><ul class="p-list" id="stations"></ul><p id="s-msg" class="p-msg" role="status"></p></section>
 <section class="p-card"><h2>Updates on its own when you publish</h2><p class="p-muted p-small"><b>Station portal:</b> the show, its files and the download-all.</p><p class="p-muted p-small"><b>Station email:</b> every approved station that asked for it is emailed the first time a show is published.</p><p class="p-muted p-small"><b>Home page:</b> title, summary, air date and break list, starting on the air date.</p><p class="p-muted p-small"><b>Listen page:</b> new episodes come in from your Podbean feed.</p></section>
 </aside>
 </div>
@@ -79,6 +80,7 @@ img{max-width:100%}
 <nav aria-label="Footer" style="display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 600">
 <a href="listen.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Listen</a>
 <a href="stations.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">For Stations</a>
+<a href="affiliates.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Affiliate Login</a>
 </nav>
 <span style="font-size: 13px; color: #BBD6F0">© 2026 Altered with Fletcher Ford · alteredradio.com</span>
 </div>
@@ -89,7 +91,7 @@ img{max-width:100%}
 <script>
 (function () {
   var A = window.Altered, $ = A.$, el = A.el;
-  var shows = [], stations = [], editing = null, nextNum = 101, airNumber = null, mailOn = false;
+  var shows = [], stations = [], editing = null, nextNum = 101, airNumber = null, mailOn = false, needAgreement = false;
   var picked = {};   // break number -> {file, seconds}
 
   function gate(kind, text) { A.msg($('gate'), kind, text); }
@@ -115,7 +117,7 @@ img{max-width:100%}
     var d = await A.api('GET', '/api/shows');
     shows = d.shows; nextNum = d.next_number; airNumber = d.on_air;
     var st = await A.api('GET', '/api/admin/stations');
-    stations = st.stations; mailOn = st.mail_enabled;
+    stations = st.stations; mailOn = st.mail_enabled; needAgreement = !!st.agreement_required;
     renderPipe(); renderStations();
   }
 
@@ -175,8 +177,11 @@ img{max-width:100%}
     var list = stations.filter(function (s) { return !s.is_admin; });
     if (!list.length) box.appendChild(el('li', {}, [el('span', { class: 'p-muted p-small', text: 'No station requests yet.' })]));
     list.forEach(function (s) {
-      var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : 'Approve' });
+      var signed = !!s.agreement, blocked = !s.approved && needAgreement && !signed;
+      var btn = el('button', { class: 'p-btn small ' + (s.approved ? 'ghost' : 'white'), type: 'button', text: s.approved ? 'Remove access' : (signed ? 'Approve and Countersign' : 'Approve') });
+      if (blocked) { btn.disabled = true; btn.title = 'This station has not signed the affiliation agreement.'; }
       btn.addEventListener('click', async function () {
+        if (!s.approved && signed && !window.confirm('Approve ' + (s.call_letters || 'this station') + ' for ' + (s.market || 'its market') + '? This countersigns the affiliation agreement signed by ' + s.agreement.signed_name + ' and turns on the login.')) return;
         var force = !s.approved && !s.email_verified;
         if (force && !window.confirm(s.email + ' has not been confirmed by email. Approve anyway?')) return;
         btn.disabled = true;
@@ -193,8 +198,11 @@ img{max-width:100%}
       box.appendChild(el('li', {}, [
         el('span', { class: 'p-grow' }, [
           el('b', { text: (s.call_letters || 'Station') + (s.market ? ' · ' + s.market : '') }),
-          el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') })
+          el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') }),
+          s.licensee ? el('span', { class: 'p-muted p-small', text: [s.licensee, s.city, s.air_day && s.air_time ? s.air_day + 's at ' + s.air_time : '', (s.additional_stations || []).length ? '+' + s.additional_stations.length + ' more station' + (s.additional_stations.length === 1 ? '' : 's') : '', s.delivery_method === 'ftp' ? 'Wants FTP delivery' : 'Downloads from the portal'].filter(Boolean).join(' · ') }) : null,
+          signed ? el('span', { class: 'p-small' }, [el('a', { href: 'agreement.html?id=' + encodeURIComponent(s.id), text: (s.approved ? 'Agreement (countersigned ' : 'Agreement (signed ') + A.dateShort(String(s.approved && s.approved_at ? s.approved_at : s.agreement.signed_at).slice(0, 10)) + ' by ' + s.agreement.signed_name + ')' })]) : null
         ]),
+        signed ? null : el('span', { class: 'p-tag', title: 'This station has not signed the affiliation agreement.', text: 'No agreement' }),
         s.email_verified ? null : el('span', { class: 'p-tag', title: 'Nobody has proved they can read this email address. Check with the station before approving.', text: 'Unverified' }),
         btn, del
       ]));

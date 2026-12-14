@@ -29,6 +29,7 @@ img{max-width:100%}
 <a href="playlist.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Favorite Tunes</a>
 <a href="stations.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">For Stations</a>
 <a href="team.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Team</a>
+<a href="affiliates.html" style="color: #D5E6F6; text-decoration: none; padding: 12px 0">Affiliate Login</a>
 </nav>
 <a href="stations.html" style="background: #FFFFFF; color: #02416F; text-decoration: none; font-weight: 700; font-size: 14px; padding: 13px 22px; border-radius: 12px">Carry the Show</a>
 </div>
@@ -39,7 +40,7 @@ img{max-width:100%}
 <h1 class="p-h1">Station login</h1>
 <p class="p-lead">Log in for each show's voice tracks, numbered so you can load weeks ahead.</p>
 </div>
-<p id="setup-note" class="p-msg info p-hide">Station login is being set up and will open here soon. To carry the show now, use the form on the For Stations page.</p>
+<p id="setup-note" class="p-msg info p-hide">Station login is being set up and will open here soon. </p>
 <div class="p-cols">
 
 <section class="p-card light" style="flex:1 1 380px;min-width:0" aria-labelledby="h-login">
@@ -68,21 +69,10 @@ img{max-width:100%}
 </section>
 
 <section class="p-card" style="flex:1 1 420px;min-width:0" aria-labelledby="h-req">
-<h2 id="h-req">New station? Request access</h2>
-<p class="p-muted">We confirm your market is open, then turn on your login.</p>
-<form id="request-form" style="display:flex;flex-direction:column;gap:14px">
-<div class="p-row">
-<div class="p-field" style="flex:1 1 160px"><label for="r-call">Call letters</label><input class="p-input" id="r-call" type="text" required></div>
-<div class="p-field" style="flex:1 1 160px"><label for="r-market">Market</label><input class="p-input" id="r-market" type="text" required></div>
-</div>
-<div class="p-field"><label for="r-format">Format</label><select class="p-input" id="r-format"><option>CCM</option><option>Alternative</option><option>AC</option><option>Country</option><option>Rock</option><option>Classic Hits</option><option>Talk</option><option>Other</option></select></div>
-<div class="p-field"><label for="r-name">Your name</label><input class="p-input" id="r-name" type="text" autocomplete="name" required></div>
-<div class="p-field"><label for="r-email">Email</label><input class="p-input" id="r-email" type="email" autocomplete="email" required></div>
-<div class="p-field"><label for="r-pass">Choose a password (8 characters or more)</label><input class="p-input" id="r-pass" type="password" autocomplete="new-password" minlength="8" required></div>
-<label class="p-check"><input id="r-auto" type="checkbox" checked><span>Email us as soon as each new show is posted</span></label>
-<button class="p-btn white wide" type="submit">Request Access</button>
-<p id="request-msg" class="p-msg" role="status"></p>
-</form>
+<h2 id="h-req">New station? Become an affiliate</h2>
+<p class="p-muted">Altered is a 100% barter show with one affiliate per market. Tell us about your station and sign the affiliation agreement on screen. It takes about five minutes.</p>
+<p class="p-muted p-small">We confirm your market is open, countersign, and turn on your login.</p>
+<a class="p-btn white wide" href="apply.html">Start Your Application</a>
 </section>
 
 </div>
@@ -93,6 +83,7 @@ img{max-width:100%}
 <nav aria-label="Footer" style="display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 600">
 <a href="listen.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Listen</a>
 <a href="stations.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">For Stations</a>
+<a href="affiliates.html" style="color: #FFFFFF; text-decoration: none; padding: 12px 0">Affiliate Login</a>
 </nav>
 <span style="font-size: 13px; color: #BBD6F0">© 2026 Altered with Fletcher Ford · alteredradio.com</span>
 </div>
@@ -183,21 +174,6 @@ img{max-width:100%}
     catch (x) { A.msg($('setup-msg'), 'err', A.err(x)); }
   });
 
-  $('request-form').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    A.msg($('request-msg'), 'info', 'Sending your request...');
-    try {
-      var r = await A.api('POST', '/api/register', {
-        email: $('r-email').value.trim(), password: $('r-pass').value,
-        call_letters: $('r-call').value.trim(), market: $('r-market').value.trim(), format: $('r-format').value,
-        contact_name: $('r-name').value.trim(), auto_delivery: $('r-auto').checked
-      });
-      $('request-form').reset();
-      A.msg($('request-msg'), 'ok', r && r.confirm_sent
-        ? 'Almost done: we emailed you a link. Press it to confirm your address, then we will email you as soon as your market is confirmed and your login is on.'
-        : 'Request received. We will email you as soon as your market is confirmed and your login is on.');
-    } catch (x) { A.msg($('request-msg'), 'err', A.err(x)); }
-  });
 })();
 </script>
 </body>

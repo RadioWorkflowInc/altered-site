@@ -32,7 +32,12 @@ export const config = {
   // Where "a station requested access" notices go (optional).
   notifyEmail: env.NOTIFY_EMAIL || '',
   // IANA zone that decides when a show's air date has arrived.
-  timeZone: env.TIME_ZONE || 'America/Chicago'
+  timeZone: env.TIME_ZONE || 'America/Chicago',
+  // New stations must sign the affiliation agreement before they can be approved.
+  // "false" turns that off (tests, or to approve by hand in an emergency).
+  requireAgreement: String(env.REQUIRE_AGREEMENT || 'true').toLowerCase() !== 'false',
+  // Network phone number printed in the affiliation agreement (optional).
+  networkPhone: (env.NETWORK_PHONE || '').trim()
 };
 
 export function assertConfig() {
