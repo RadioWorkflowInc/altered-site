@@ -87,10 +87,10 @@ img{max-width:100%}
 
 <section class="p-card light" aria-labelledby="h-sig"><h2 id="h-sig">6. Sign</h2>
 <p class="p-muted p-small">Sign in the box with your finger or mouse. You must be authorized to sign for the station.</p>
-<div class="sig-wrap" id="sig-wrap"><canvas id="sig" width="1200" height="320" aria-label="Signature box" role="img"></canvas><span class="sig-hint" id="sig-hint">Sign here</span></div>
+<div class="p-field"><div class="sig-wrap" id="sig-wrap"><canvas id="sig" width="1200" height="320" aria-label="Signature box" role="img"></canvas><span class="sig-hint" id="sig-hint">Sign here</span></div></div>
 <div><button class="p-btn small ghost" type="button" id="sig-clear">Clear Signature</button></div>
 <div class="p-row"><div class="p-field" style="flex:1 1 220px"><label for="a-sname">Type your full name</label><input class="p-input" id="a-sname" type="text" maxlength="80" autocomplete="name"></div><div class="p-field" style="flex:1 1 220px"><label for="a-stitle">Your title</label><select class="p-input" id="a-stitle"></select></div></div>
-<label class="p-check" id="agree-wrap"><input id="a-agree" type="checkbox"><span>I have read this agreement and I agree to it on behalf of the station. I understand it is not binding until the Network approves it.</span></label>
+<div class="p-field"><label class="p-check" id="agree-wrap"><input id="a-agree" type="checkbox"><span>I have read this agreement and I agree to it on behalf of the station. I understand it is not binding until the Network approves it.</span></label></div>
 <button class="p-btn navy wide" type="submit" id="submit">Sign and Submit Application</button>
 <div id="fix" class="p-msg err p-hide" role="alert" tabindex="-1"></div>
 <p id="apply-msg" class="p-msg" role="status"></p>
@@ -187,20 +187,25 @@ img{max-width:100%}
   }
   $('c-pd').appendChild(personFields());
   $('c-td-fields').appendChild(personFields());
-  $('td-same').addEventListener('change', function () { $('c-td-fields').classList.toggle('p-hide', this.checked); });
+  function refreshFixIfOpen() { if (!$('fix').classList.contains('p-hide')) showProblems(problems()); }
+  function syncCaps() {
+    $('add-person').disabled = $('people').children.length >= 6;
+    $('add-more').disabled = $('more').children.length >= 10;
+  }
+  $('td-same').addEventListener('change', function () { $('c-td-fields').classList.toggle('p-hide', this.checked); refreshFixIfOpen(); });
   $('add-person').addEventListener('click', function () {
-    if ($('people').children.length >= 6) return A.msg($('apply-msg'), 'err', 'List up to 6 additional contacts.');
+    if ($('people').children.length >= 6) return;
     var rm = el('button', { class: 'p-btn small ghost', type: 'button', text: 'Remove This Contact' });
     var row = el('div', { class: 'more-row' }, [el('b', { text: 'Additional contact' }), personFields(), el('div', {}, [rm])]);
-    rm.addEventListener('click', function () { row.remove(); });
-    $('people').appendChild(row); row.querySelector('select').focus();
+    rm.addEventListener('click', function () { row.remove(); syncCaps(); refreshFixIfOpen(); });
+    $('people').appendChild(row); syncCaps(); row.querySelector('select').focus();
   });
   // The title of the person signing uses the same list.
   (function () { var t = $('a-stitle'); t.appendChild(el('option', { value: '', text: 'Choose...' })); POSITIONS.forEach(function (x) { t.appendChild(el('option', { text: x })); }); })();
 
   // ---- additional stations ----
   $('add-more').addEventListener('click', function () {
-    if ($('more').children.length >= 10) return A.msg($('apply-msg'), 'err', 'List up to 10 additional stations. Email us about larger groups.');
+    if ($('more').children.length >= 10) return;
     var day = pick('m-day', DAYS, 'Choose...');
     var rm = el('button', { class: 'p-btn small ghost', type: 'button', text: 'Remove This Station' });
     var tb = timeBox(); var tl = el('div', { class: 'p-field m-time', style: 'flex:1 1 280px' }, [el('span', { class: 'p-label', text: 'Air time' }), tb]);
@@ -210,8 +215,8 @@ img{max-width:100%}
       el('div', { class: 'p-row' }, [labelled('Market', text('m-market', { maxlength: '80' })), labelled('Air day', day), tl]),
       el('div', {}, [rm])
     ]);
-    rm.addEventListener('click', function () { row.remove(); paint(); });
-    $('more').appendChild(row); paint(); row.querySelector('input').focus();
+    rm.addEventListener('click', function () { row.remove(); syncCaps(); paint(); refreshFixIfOpen(); });
+    $('more').appendChild(row); syncCaps(); paint(); row.querySelector('input').focus();
   });
   function more() {
     return Array.prototype.map.call($('more').children, function (r) {
@@ -255,7 +260,11 @@ img{max-width:100%}
     box.scrollTop = top;
   }
   A.api('GET', '/api/agreement-terms').then(function (t) { terms = t; paint(); })
-    .catch(function (e) { A.msg($('apply-msg'), 'err', 'The agreement could not be loaded. ' + A.err(e)); $('submit').disabled = true; });
+    .catch(function (e) {
+      var errText = 'The agreement could not be loaded. ' + A.err(e);
+      $('agreement').textContent = ''; $('agreement').appendChild(el('p', { class: 'p-err', text: errText }));
+      A.msg($('apply-msg'), 'err', errText); $('submit').disabled = true;
+    });
 
   // ---- signature pad ----
   var c = $('sig'), g = c.getContext('2d'), last = null;
@@ -304,7 +313,7 @@ img{max-width:100%}
     need('a-market', 'Enter your market.', 'Your station');
     need('a-format', 'Choose your format.', 'Your station');
     if (!v('a-web')) add($('a-web'), 'Enter the station website.', 'Your station');
-    else if (!/^(https?:\/\/)?[^\s.]+\.[^\s]{2,}$/i.test(v('a-web'))) add($('a-web'), 'Enter the website like wxyz.com.', 'Your station');
+    else if (!/^(https?:\/\/)?[^\s.:/]+\.[^\s]{2,}$/i.test(v('a-web'))) add($('a-web'), 'Enter the website like wxyz.com.', 'Your station');
     need('a-day', 'Choose the air day.', 'When the show will air');
     if (!timeOf($('a-time'))) add($('a-time'), 'Choose the hour, minutes and AM or PM.', 'When the show will air');
     if (!$('a-del-portal').checked && !$('a-del-ftp').checked) add($('a-delivery'), 'Choose how you want the show delivered.', 'When the show will air');

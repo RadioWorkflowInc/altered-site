@@ -618,13 +618,15 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     }
     await store.updateStation(s.id, patch);
     const after = { ...s, ...patch };
+    let approvalMailFailed = false;
     if (want && !s.approved) {
       const ftpNote = ftp_setup ? `\n\nAUTOMATIC FTP DELIVERY:\n${ftp_setup.setupCard}\nFiles: ALT-01.mp3 through ALT-08.mp3 (switched each Wednesday at 6:00 AM CT for Sunday's show).` : '';
       const copy = after.agreement ? `\n\nYour completed agreement is below, and you can view it any time after you log in.\n\n${completedAgreementText(after)}` : '';
-      await sendMail({ to: s.email, subject: 'Your Altered station login is on',
+      const sent = await sendMail({ to: s.email, subject: 'Your Altered station login is on',
         text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.${ftpNote}\n\nFletcher Ford\nAltered with Fletcher Ford${copy}` });
+      approvalMailFailed = sent === false;
     }
-    res.json({ station: adminStation(after), ...(ftp_setup ? { ftp_setup } : {}) });
+    res.json({ station: adminStation(after), ...(approvalMailFailed ? { mail_failed: true } : {}), ...(ftp_setup ? { ftp_setup } : {}) });
   }));
 
   app.post('/api/admin/stations/:id/ftp/rotate', auth, admin, wrap(async (req, res) => {
@@ -735,7 +737,12 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     let ftp_drop = null;
     if (ftpBuddyEnabled() && config.ftpBuddySlotId) {
       try {
-        ftp_drop = await pushShowToFtpDrop(show, files, fileKey);
+        const hasNewerPublished = (await store.listShows()).some(
+          (x) => x.status === 'published' && x.number !== num && x.air_date && show.air_date && x.air_date > show.air_date
+        );
+        if (!hasNewerPublished) {
+          ftp_drop = await pushShowToFtpDrop(show, files, fileKey);
+        }
       } catch (e) {
         console.error(JSON.stringify({ msg: 'ftp drop sync failed', show: num, error: String(e) }));
         ftp_drop = { error: String(e && e.message || e) };

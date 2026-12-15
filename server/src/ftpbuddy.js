@@ -4,6 +4,7 @@
 //   - Removing access suspends the credential; deleting revokes it immediately.
 //   - Publishing a show uploads its 8 breaks into FTP Buddy's Scheduled Drop slot (ALT-01.mp3..ALT-08.mp3,
 //     automatically swapped every Wednesday at 6:00 AM America/Chicago before air_date, or immediately if past cutoff).
+import crypto from 'node:crypto';
 import { config } from './config.js';
 
 export const ftpBuddyEnabled = () =>
@@ -30,7 +31,8 @@ async function callFtpBuddy(method, path, body) {
 
 function handleFor(s, suffix = '') {
   const base = String(s.call_letters || 'station').toLowerCase().replace(/[^a-z0-9_-]+/g, '').slice(0, 20) || 'station';
-  return suffix ? `${base}-${suffix}` : base;
+  const cleanSuffix = String(suffix || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '').slice(0, 8);
+  return cleanSuffix ? `${base}-${cleanSuffix}` : base;
 }
 
 export async function provisionStationFtp(station) {
@@ -47,7 +49,8 @@ export async function provisionStationFtp(station) {
     res = await callFtpBuddy('POST', '/api/v1/credentials', payload(handleFor(station)));
   } catch (err) {
     if (String(err && err.message || '').includes('already exists')) {
-      res = await callFtpBuddy('POST', '/api/v1/credentials', payload(handleFor(station, String(station.id || '').slice(0, 4))));
+      const hash = crypto.createHash('sha256').update(String(station.id || '')).digest('hex').slice(0, 6);
+      res = await callFtpBuddy('POST', '/api/v1/credentials', payload(handleFor(station, hash)));
     } else {
       throw err;
     }

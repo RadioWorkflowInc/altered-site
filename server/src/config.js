@@ -27,10 +27,10 @@ export const config = {
   // Number given to the very first show.
   firstShowNumber: parseInt(env.FIRST_SHOW_NUMBER || '101', 10),
   // Email (optional). Without a key the service works but sends nothing.
-  resendApiKey: env.RESEND_API_KEY || '',
-  emailFrom: env.EMAIL_FROM || 'Altered with Fletcher Ford <info@alteredradio.com>',
+  resendApiKey: (env.RESEND_API_KEY || '').trim(),
+  emailFrom: (env.EMAIL_FROM || 'Altered with Fletcher Ford <info@alteredradio.com>').trim(),
   // Where "a station requested access" notices go (optional).
-  notifyEmail: env.NOTIFY_EMAIL || '',
+  notifyEmail: (env.NOTIFY_EMAIL || '').trim(),
   // IANA zone that decides when a show's air date has arrived.
   timeZone: env.TIME_ZONE || 'America/Chicago',
   // New stations must sign the affiliation agreement before they can be approved.

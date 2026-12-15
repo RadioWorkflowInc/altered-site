@@ -188,8 +188,12 @@ img{max-width:100%}
         try {
           var res = await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), force ? { approved: true, force: true } : { approved: !s.approved });
           await reload();
-          if (res && res.ftp_setup) {
+          if (res && res.ftp_setup && res.mail_failed) {
+            A.msg($('s-msg'), 'err', 'Approved, but the approval email failed to send — send these details manually. FTP login for ' + (s.call_letters || 'station') + ' — Host: ' + res.ftp_setup.host + ' · Username: ' + res.ftp_setup.username + ' · Password (shown once): ' + res.ftp_setup.password);
+          } else if (res && res.ftp_setup) {
             A.msg($('s-msg'), 'ok', 'FTP login created for ' + (s.call_letters || 'station') + ' — Host: ' + res.ftp_setup.host + ' · Username: ' + res.ftp_setup.username + ' · Password (shown once): ' + res.ftp_setup.password);
+          } else if (res && res.mail_failed) {
+            A.msg($('s-msg'), 'err', (s.call_letters || 'Station') + ' was approved, but the approval email could not be sent. Please notify ' + s.email + ' directly.');
           }
         }
         catch (e) { btn.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
@@ -211,12 +215,15 @@ img{max-width:100%}
         } catch (e) { A.msg($('s-msg'), 'err', A.err(e)); }
         ftpBtn.disabled = false;
       });
+      var contactRows = [['Programming', s.program_director], ['Traffic', s.traffic_director]]
+        .concat((s.contacts || []).map(function (c) { return [(c && c.position) || 'Contact', c]; }))
+        .filter(function (x) { return x[1] && x[1].name; });
       box.appendChild(el('li', {}, [
         el('span', { class: 'p-grow' }, [
           el('b', { text: (s.call_letters || 'Station') + (s.market ? ' · ' + s.market : '') }),
           el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') }),
           s.licensee ? el('span', { class: 'p-muted p-small', text: [s.licensee, s.city, s.air_day && s.air_time ? s.air_day + 's at ' + s.air_time : '', (s.additional_stations || []).length ? '+' + s.additional_stations.length + ' more station' + (s.additional_stations.length === 1 ? '' : 's') : '', s.delivery_method === 'ftp' ? (s.ftp_username ? 'FTP: ' + s.ftp_username + ' @ ' + (s.ftp_host || 'ftp.workflowcorp.com') : 'Wants FTP delivery') : 'Downloads from the portal'].filter(Boolean).join(' · ') }) : null,
-          (s.program_director && s.program_director.name) ? el('span', { class: 'p-muted p-small', text: [['Programming', s.program_director], ['Traffic', s.traffic_director]].concat((s.contacts || []).map(function (c) { return [c.position, c]; })).filter(function (x) { return x[1] && x[1].name; }).map(function (x) { var c = x[1]; return x[0] + ': ' + [c.name + (c.position && c.position !== x[0] ? ' (' + c.position + ')' : ''), c.email, c.phone].filter(Boolean).join(', '); }).join(' · ') }) : null,
+          contactRows.length ? el('span', { class: 'p-muted p-small', text: contactRows.map(function (x) { var c = x[1]; return x[0] + ': ' + [c.name + (c.position && c.position !== x[0] ? ' (' + c.position + ')' : ''), c.email, c.phone].filter(Boolean).join(', '); }).join(' · ') }) : null,
           signed ? el('span', { class: 'p-small' }, [el('a', { href: 'agreement.html?id=' + encodeURIComponent(s.id), text: (s.approved ? 'Agreement (countersigned ' : 'Agreement (signed ') + A.dateShort(String(s.approved && s.approved_at ? s.approved_at : s.agreement.signed_at).slice(0, 10)) + ' by ' + s.agreement.signed_name + ')' })]) : null
         ]),
         signed ? null : el('span', { class: 'p-tag', title: 'This station has not signed the affiliation agreement.', text: 'No agreement' }),
