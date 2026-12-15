@@ -763,8 +763,9 @@ test('removing access and resetting a password end old logins', async () => {
 const PNG_SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const application = (over = {}) => ({
   station_name: 'Test 99', licensee: 'Test Radio LLC', address: '1 Main St, Aurora, IL', city: 'Aurora, IL', website: 'https://example.com',
-  air_day: 'Sunday', air_time: '9:00 am', program_director: { name: 'Pat', email: 'PD@example.com', phone: '555-0100' }, traffic_director: { name: 'Lee' },
-  additional_stations: [{ call_letters: 'wtwo', city: 'Elgin, IL', market: 'Elgin', air_day: 'Sunday', air_time: '8:00 AM' }, {}],
+  air_day: 'Sunday', air_time: '9:00 am', program_director: { name: 'Pat', email: 'PD@example.com', phone: '555-0100' }, traffic_director: { position: 'Office Manager', name: 'Lee', email: 'lee@example.com', phone: '(555) 010-0101' },
+  contacts: [{ position: 'General Manager', name: 'Gil', email: 'gil@example.com', phone: '555-0102' }],
+  additional_stations: [{ call_letters: 'wtwo', station_name: 'Two FM', city: 'Elgin, IL', market: 'Elgin', air_day: 'Sunday', air_time: '8am' }, {}],
   agree: true, signed_name: 'Sam Signer', signed_title: 'General Manager', signature: PNG_SIG, agreement_version: '2026-12', ...over });
 async function agreementApp() {
   const st = await makeStore();
@@ -774,7 +775,7 @@ async function agreementApp() {
   const admin = (await call('POST', '/api/admin/bootstrap', { at, body: { email: 'boss@example.com', password: 'password1', key: 'test-setup-key' } })).data.token;
   // Each try comes from its own address unless a test names one, so the sign-up limiter stays out of the way.
   let n = 0;
-  const reg = (email, app, extra = {}, ip) => call('POST', '/api/register', { at, headers: { 'X-Forwarded-For': ip || `203.0.113.${++n}` }, body: { email, password: 'password1', call_letters: 'wsig', market: 'Aurora', application: app, ...extra } });
+  const reg = (email, app, extra = {}, ip) => call('POST', '/api/register', { at, headers: { 'X-Forwarded-For': ip || `203.0.113.${++n}` }, body: { email, password: 'password1', call_letters: 'wsig', market: 'Aurora', format: 'CCM', contact_name: 'Sam Signer', application: app, ...extra } });
   const idOf = async (email) => (await call('GET', '/api/admin/stations', { at, token: admin })).data.stations.find((s) => s.email === email);
   return { at, admin, reg, idOf, store: st };
 }
@@ -792,7 +793,7 @@ test('agreement: terms are public and carry the current clock and name', async (
 test('agreement: an application must be complete and signed', async () => {
   const f = await agreementApp();
   assert.equal((await f.reg('a@example.com', undefined)).status, 400);
-  const cases = { licensee: '', city: '', air_day: 'Funday', air_time: '25:00', agree: false, signed_name: '', signed_title: '', signature: '',
+  const cases = { station_name: '', address: '', website: '', traffic_director: { name: 'Lee' }, contacts: [{ name: 'Gil' }], licensee: '', city: '', air_day: 'Funday', air_time: '25:00', agree: false, signed_name: '', signed_title: '', signature: '',
     agreement_version: '2025-01' };
   for (const [k, v] of Object.entries(cases)) {
     const r = await f.reg('a@example.com', application({ [k]: v }));
@@ -802,7 +803,16 @@ test('agreement: an application must be complete and signed', async () => {
   assert.equal((await f.reg('a@example.com', application({ signature: 'data:image/png;base64,' + 'A'.repeat(70000) }))).status, 400);
   assert.equal((await f.reg('a@example.com', application({ program_director: { email: 'nope' } }))).status, 400);
   assert.equal((await f.reg('a@example.com', application({ additional_stations: [{ call_letters: 'wtwo' }] }))).status, 400);
+  assert.equal((await f.reg('a@example.com', application(), { format: '' })).status, 400);
+  assert.equal((await f.reg('a@example.com', application(), { contact_name: '' })).status, 400);
   assert.equal(await f.idOf('a@example.com'), undefined, 'nothing was saved by a refused application');
+  // Times are accepted however they are typed.
+  let tn = 0;
+  for (const t of ['9:00AM', '09:00 am', '9 AM', '9.00 a.m.']) {
+    const e = 'time' + (++tn) + '@example.com';
+    assert.equal((await f.reg(e, application({ air_time: t }))).status, 201, t);
+    assert.equal((await f.idOf(e)).air_time, '9:00 AM', t);
+  }
   assert.equal((await f.reg('ftp@example.com', application({ delivery_method: 'ftp' }))).status, 201);
   assert.equal((await f.idOf('ftp@example.com')).delivery_method, 'ftp');
   assert.equal((await f.reg('odd@example.com', application({ delivery_method: 'carrier pigeon' }))).status, 201);
@@ -822,6 +832,10 @@ test('agreement: signing records server time and address, and approval countersi
   assert.equal(row.licensee, 'Test Radio LLC');
   assert.equal(row.air_time, '9:00 AM');
   assert.equal(row.program_director.email, 'pd@example.com');
+  assert.equal(row.program_director.position, 'Program Director');
+  assert.equal(row.traffic_director.position, 'Office Manager');
+  assert.deepEqual(row.contacts.map((c) => c.position + ':' + c.name), ['General Manager:Gil']);
+  assert.equal(row.additional_stations[0].air_time, '8:00 AM');
   assert.deepEqual(row.additional_stations.map((s) => s.call_letters), ['WTWO']);
   assert.equal(row.signed_ip, '198.51.100.7');
   assert.equal(row.delivery_method, 'portal', 'delivery defaults to the portal');

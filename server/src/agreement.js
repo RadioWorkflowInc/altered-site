@@ -38,18 +38,37 @@ export function networkContact() {
 
 export function agreementTerms() {
   return { version: AGREEMENT_VERSION, title: AGREEMENT_TITLE, network_contact: networkContact(),
-    station_terms: STATION_TERMS, network_terms: NETWORK_TERMS, general_terms: GENERAL_TERMS, days: DAYS };
+    station_terms: STATION_TERMS, network_terms: NETWORK_TERMS, general_terms: GENERAL_TERMS, days: DAYS, positions: POSITIONS };
 }
 
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
 const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const TIME = /^(1[0-2]|[1-9]):[0-5]\d (AM|PM)$/;
+// Accepts "9:00 AM", "9:00am", "09:00 PM", "9 am", "9.30pm" and returns "9:00 AM" style, or '' when it is not a time.
+export function normalTime(v) {
+  const m = /^\s*(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*([AaPp])\.?\s*[Mm]\.?\s*$/.exec(String(v == null ? '' : v));
+  if (!m) return '';
+  const h = Number(m[1]), min = m[2] || '00';
+  if (h < 1 || h > 12 || Number(min) > 59) return '';
+  return `${h}:${min} ${m[3].toUpperCase()}M`;
+}
+export const POSITIONS = ['Owner', 'General Manager', 'Operations Manager', 'Program Director', 'Music Director', 'Traffic Director',
+  'Production Director', 'Sales Manager', 'Chief Engineer', 'Office Manager', 'On-Air Host', 'Other'];
+const MAX_CONTACTS = 6;
 const MAX_SIGNATURE = 60 * 1024; // characters of the data URL
 const PNG = /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/;
 
-function contact(c) {
+function contact(c, position) {
   c = c || {};
-  return { name: str(c.name, 80), email: str(c.email, 254).toLowerCase(), phone: str(c.phone, 40) };
+  return { position: str(c.position, 60) || position || '', name: str(c.name, 80), email: str(c.email, 254).toLowerCase(), phone: str(c.phone, 40) };
+}
+// Every contact on an application is complete: who they are, what they do, and how to reach them.
+function contactError(c, who) {
+  if (!c.name) return `Enter the name of ${who}.`;
+  if (!c.position) return `Choose the position of ${who}.`;
+  if (!isEmail(c.email)) return `Enter a valid email address for ${who}.`;
+  if (c.phone.replace(/\D/g, '').length < 7) return `Enter a phone number for ${who}.`;
+  return '';
 }
 
 /**
@@ -61,26 +80,38 @@ export function parseApplication(b, { ip, now }) {
   const a = {
     station_name: str(b.station_name, 80), licensee: str(b.licensee, 120), address: str(b.address, 200),
     city: str(b.city, 80), website: str(b.website, 200),
-    air_day: str(b.air_day, 10), air_time: str(b.air_time, 8).toUpperCase(),
-    program_director: contact(b.program_director), traffic_director: contact(b.traffic_director),
-    additional_stations: [],
+    air_day: str(b.air_day, 10), air_time: normalTime(b.air_time),
+    program_director: contact(b.program_director, 'Program Director'), traffic_director: contact(b.traffic_director, 'Traffic Director'),
+    contacts: [], additional_stations: [],
     // How the station wants each week's show: 'portal' (log in and download) or 'ftp' (its automation pulls it).
     delivery_method: b.delivery_method === 'ftp' ? 'ftp' : 'portal'
   };
+  if (!a.station_name) return { error: 'Enter the station name.' };
   if (!a.licensee) return { error: 'Enter the licensee (the company that holds the station license).' };
   if (!a.city) return { error: 'Enter the city of license.' };
+  if (!a.address) return { error: 'Enter the company address.' };
+  if (!a.website) return { error: 'Enter the station website.' };
   if (!DAYS.includes(a.air_day)) return { error: 'Choose the day the show will air.' };
-  if (!TIME.test(a.air_time)) return { error: 'Enter the air time like 9:00 AM.' };
-  for (const [who, c] of [['program director', a.program_director], ['traffic director', a.traffic_director]]) {
-    if (c.email && !isEmail(c.email)) return { error: `Enter a valid email address for the ${who}.` };
+  if (!TIME.test(a.air_time)) return { error: 'Choose the time the show will air.' };
+  for (const [who, c] of [['your programming contact', a.program_director], ['your traffic contact', a.traffic_director]]) {
+    const e = contactError(c, who);
+    if (e) return { error: e };
+  }
+  const people = Array.isArray(b.contacts) ? b.contacts : [];
+  if (people.length > MAX_CONTACTS) return { error: `List up to ${MAX_CONTACTS} additional contacts.` };
+  for (const x of people) {
+    const c = contact(x);
+    const e = contactError(c, c.name || 'each additional contact');
+    if (e) return { error: e };
+    a.contacts.push(c);
   }
   const more = Array.isArray(b.additional_stations) ? b.additional_stations : [];
   if (more.length > 10) return { error: 'List up to 10 additional stations. Email us about larger groups.' };
   for (const m of more) {
     const s = { call_letters: str(m && m.call_letters, 20).toUpperCase(), station_name: str(m && m.station_name, 80), city: str(m && m.city, 80),
-      market: str(m && m.market, 80), air_day: str(m && m.air_day, 10), air_time: str(m && m.air_time, 8).toUpperCase() };
-    if (!s.call_letters && !s.city && !s.market) continue; // an empty row
-    if (!s.call_letters || !s.city || !s.market) return { error: 'Each additional station needs call letters, city of license and market.' };
+      market: str(m && m.market, 80), air_day: str(m && m.air_day, 10), air_time: normalTime(m && m.air_time) };
+    if (!s.call_letters && !s.station_name && !s.city && !s.market) continue; // an empty row
+    if (!s.call_letters || !s.station_name || !s.city || !s.market) return { error: 'Each additional station needs call letters, station name, city of license and market.' };
     if (!DAYS.includes(s.air_day) || !TIME.test(s.air_time)) return { error: `Enter the air day and time for ${s.call_letters}.` };
     a.additional_stations.push(s);
   }

@@ -66,7 +66,7 @@ function publicStation(s) {
 // What the show team sees about a station: the application as well.
 function adminStation(s) {
   return { ...publicStation(s), address: s.address || '', website: s.website || '',
-    program_director: s.program_director || null, traffic_director: s.traffic_director || null,
+    program_director: s.program_director || null, traffic_director: s.traffic_director || null, contacts: s.contacts || [],
     additional_stations: s.additional_stations || [], signed_ip: s.agreement ? s.agreement.ip : null,
     delivery_method: s.delivery_method || 'portal' };
 }
@@ -264,6 +264,8 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
       const parsed = parseApplication(b.application, { ip: req.ip, now: Date.now() });
       if (parsed.error) return bad(res, 400, parsed.error);
       application = parsed.application;
+      if (!str(b.format, 40)) return bad(res, 400, 'Choose your station format.');
+      if (!str(b.contact_name, 80)) return bad(res, 400, 'Enter your name.');
     }
     const station = {
       ...(application || {}),
