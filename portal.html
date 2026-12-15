@@ -50,6 +50,7 @@ img{max-width:100%}
 <section class="p-card p-main" id="show" aria-live="polite"></section>
 <aside class="p-side">
 <section class="p-card" id="agr-card"><h2>Your agreement</h2><p class="p-muted p-small">The affiliation agreement your station signed, with our countersignature.</p><a class="p-btn small ghost" href="agreement.html">View Agreement</a></section>
+<section class="p-card p-hide" id="ftp-card"><h2>Automatic FTP delivery</h2><p class="p-muted p-small" id="ftp-info"></p><p class="p-muted p-small">Files: <b>ALT-01.mp3</b> through <b>ALT-08.mp3</b>, switched each Wednesday at 6:00 AM CT for Sunday's show. Supports FTPS (:21 / :990) and SFTP (:22).</p><button class="p-btn small ghost" id="ftp-rotate" type="button">Generate New FTP Password</button><p id="ftp-msg" class="p-msg" role="status"></p></section>
 <section class="p-card light">
 <h2>New show emails</h2>
 <p class="p-muted p-small">Get an email with the link as soon as each new show is posted.</p>
@@ -115,6 +116,10 @@ img{max-width:100%}
     $('d-auto').checked = !!station.auto_delivery;
     $('d-email').value = station.delivery_email_pending || station.delivery_email || station.email || '';
     pending();
+    if (station.ftp_username) {
+      $('ftp-info').textContent = 'Host: ' + (station.ftp_host || 'ftp.workflowcorp.com') + ' · Username: ' + station.ftp_username;
+      $('ftp-card').classList.remove('p-hide');
+    }
     $('gate').textContent = '';
     $('app').classList.remove('p-hide');
     if (!shows.length) {
@@ -199,6 +204,16 @@ img{max-width:100%}
       else if (station.delivery_email_pending) pending();
       else A.msg($('d-msg'), 'ok', 'Saved.');
     } catch (e) { A.msg($('d-msg'), 'err', A.err(e)); }
+  });
+
+  $('ftp-rotate').addEventListener('click', async function () {
+    if (!window.confirm('Generate a new FTP password? Your previous FTP password stops working immediately.')) return;
+    $('ftp-rotate').disabled = true;
+    try {
+      var r = await A.api('POST', '/api/me/ftp/rotate', {});
+      A.msg($('ftp-msg'), 'ok', 'New password (shown once): ' + r.ftp_setup.password);
+    } catch (e) { A.msg($('ftp-msg'), 'err', A.err(e)); }
+    $('ftp-rotate').disabled = false;
   });
 
   start();

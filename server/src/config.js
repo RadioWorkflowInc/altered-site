@@ -37,7 +37,12 @@ export const config = {
   // "false" turns that off (tests, or to approve by hand in an emergency).
   requireAgreement: String(env.REQUIRE_AGREEMENT || 'true').toLowerCase() !== 'false',
   // Network phone number printed in the affiliation agreement (optional).
-  networkPhone: (env.NETWORK_PHONE || '').trim()
+  networkPhone: (env.NETWORK_PHONE || '').trim(),
+  // Optional FTP Buddy integration (https://ftpbuddy.workflowcorp.com) for automatic affiliate FTP delivery.
+  ftpBuddyUrl: (env.FTPBUDDY_API_URL || '').trim().replace(/\/$/, ''),
+  ftpBuddyApiKey: (env.FTPBUDDY_API_KEY || '').trim(),
+  ftpBuddyFolderId: (env.FTPBUDDY_FOLDER_ID || '').trim(),
+  ftpBuddySlotId: (env.FTPBUDDY_SLOT_ID || '').trim()
 };
 
 export function assertConfig() {

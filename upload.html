@@ -185,7 +185,13 @@ img{max-width:100%}
         var force = !s.approved && !s.email_verified;
         if (force && !window.confirm(s.email + ' has not been confirmed by email. Approve anyway?')) return;
         btn.disabled = true;
-        try { await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), force ? { approved: true, force: true } : { approved: !s.approved }); await reload(); }
+        try {
+          var res = await A.api('PATCH', '/api/admin/stations/' + encodeURIComponent(s.id), force ? { approved: true, force: true } : { approved: !s.approved });
+          await reload();
+          if (res && res.ftp_setup) {
+            A.msg($('s-msg'), 'ok', 'FTP login created for ' + (s.call_letters || 'station') + ' — Host: ' + res.ftp_setup.host + ' · Username: ' + res.ftp_setup.username + ' · Password (shown once): ' + res.ftp_setup.password);
+          }
+        }
         catch (e) { btn.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
       });
       var del = el('button', { class: 'p-btn small ghost', type: 'button', text: s.approved ? 'Delete' : 'Decline' });
@@ -195,16 +201,26 @@ img{max-width:100%}
         try { await A.api('DELETE', '/api/admin/stations/' + encodeURIComponent(s.id)); await reload(); }
         catch (e) { del.disabled = false; A.msg($('s-msg'), 'err', A.err(e)); }
       });
+      var ftpBtn = s.approved && s.ftp_username ? el('button', { class: 'p-btn small ghost', type: 'button', text: 'New FTP pass' }) : null;
+      if (ftpBtn) ftpBtn.addEventListener('click', async function () {
+        if (!window.confirm('Generate a new FTP password for ' + s.ftp_username + '? The old password stops working immediately.')) return;
+        ftpBtn.disabled = true;
+        try {
+          var r = await A.api('POST', '/api/admin/stations/' + encodeURIComponent(s.id) + '/ftp/rotate', {});
+          A.msg($('s-msg'), 'ok', 'New FTP password for ' + r.ftp_setup.username + ' (' + r.ftp_setup.host + '): ' + r.ftp_setup.password);
+        } catch (e) { A.msg($('s-msg'), 'err', A.err(e)); }
+        ftpBtn.disabled = false;
+      });
       box.appendChild(el('li', {}, [
         el('span', { class: 'p-grow' }, [
           el('b', { text: (s.call_letters || 'Station') + (s.market ? ' · ' + s.market : '') }),
           el('span', { class: 'p-muted p-small', text: [s.format, s.contact_name, s.email].filter(Boolean).join(' · ') }),
-          s.licensee ? el('span', { class: 'p-muted p-small', text: [s.licensee, s.city, s.air_day && s.air_time ? s.air_day + 's at ' + s.air_time : '', (s.additional_stations || []).length ? '+' + s.additional_stations.length + ' more station' + (s.additional_stations.length === 1 ? '' : 's') : '', s.delivery_method === 'ftp' ? 'Wants FTP delivery' : 'Downloads from the portal'].filter(Boolean).join(' · ') }) : null,
+          s.licensee ? el('span', { class: 'p-muted p-small', text: [s.licensee, s.city, s.air_day && s.air_time ? s.air_day + 's at ' + s.air_time : '', (s.additional_stations || []).length ? '+' + s.additional_stations.length + ' more station' + (s.additional_stations.length === 1 ? '' : 's') : '', s.delivery_method === 'ftp' ? (s.ftp_username ? 'FTP: ' + s.ftp_username + ' @ ' + (s.ftp_host || 'ftp.workflowcorp.com') : 'Wants FTP delivery') : 'Downloads from the portal'].filter(Boolean).join(' · ') }) : null,
           signed ? el('span', { class: 'p-small' }, [el('a', { href: 'agreement.html?id=' + encodeURIComponent(s.id), text: (s.approved ? 'Agreement (countersigned ' : 'Agreement (signed ') + A.dateShort(String(s.approved && s.approved_at ? s.approved_at : s.agreement.signed_at).slice(0, 10)) + ' by ' + s.agreement.signed_name + ')' })]) : null
         ]),
         signed ? null : el('span', { class: 'p-tag', title: 'This station has not signed the affiliation agreement.', text: 'No agreement' }),
         s.email_verified ? null : el('span', { class: 'p-tag', title: 'Nobody has proved they can read this email address. Check with the station before approving.', text: 'Unverified' }),
-        btn, del
+        ftpBtn, btn, del
       ]));
     });
   }
@@ -273,10 +289,16 @@ img{max-width:100%}
       await reload();
       var saved = shows.filter(function (s) { return s.number === num; })[0];
       if (saved) open(saved);
+      var ftpSuffix = '';
+      if (result && result.ftp_drop) {
+        if (result.ftp_drop.error) ftpSuffix = ' (FTP sync warning: ' + result.ftp_drop.error + ')';
+        else if (result.ftp_drop.activatedImmediately) ftpSuffix = ' Live on ftp.workflowcorp.com now (ALT-01.mp3–ALT-08.mp3).';
+        else ftpSuffix = ' Staged on ftp.workflowcorp.com for Wednesday 6:00 AM CT rollover (ALT-01.mp3–ALT-08.mp3).';
+      }
       if (!publish) say('ok', 'Show ' + num + ' saved as a draft. Stations cannot see it yet.');
-      else if (result.mail_failed) { say('err', 'Show ' + num + ' is published. ' + (result.emailed ? result.emailed + ' emailed, but ' : '') + result.failed.length + (result.failed.length === 1 ? ' station' : ' stations') + ' could not be emailed. Use the button below to send it to them yourself.'); notify(saved, result.failed); }
-      else if (result.emailed) say('ok', 'Show ' + num + ' is published and ' + result.emailed + (result.emailed === 1 ? ' station was' : ' stations were') + ' emailed.');
-      else { say('ok', 'Show ' + num + ' is published. Stations can download it now.'); if (!result.mail_enabled) notify(saved); }
+      else if (result.mail_failed) { say('err', 'Show ' + num + ' is published.' + ftpSuffix + ' ' + (result.emailed ? result.emailed + ' emailed, but ' : '') + result.failed.length + (result.failed.length === 1 ? ' station' : ' stations') + ' could not be emailed. Use the button below to send it to them yourself.'); notify(saved, result.failed); }
+      else if (result.emailed) say('ok', 'Show ' + num + ' is published and ' + result.emailed + (result.emailed === 1 ? ' station was' : ' stations were') + ' emailed.' + ftpSuffix);
+      else { say('ok', 'Show ' + num + ' is published. Stations can download it now.' + ftpSuffix); if (!result.mail_enabled) notify(saved); }
     } catch (e) {
       say('err', A.err(e));
       // Refresh the show list and the next free number, keeping what was typed and picked,

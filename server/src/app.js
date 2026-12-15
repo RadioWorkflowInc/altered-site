@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { sign, verify, hashPassword, checkPassword, safeEqual, stationId } from './auth.js';
 import { sendMail, mailEnabled } from './mail.js';
 import { agreementTerms, agreementView, completedAgreementText, parseApplication } from './agreement.js';
+import { ftpBuddyEnabled, provisionStationFtp, pushShowToFtpDrop, revokeStationFtp, rotateStationFtpPassword, setStationFtpStatus } from './ftpbuddy.js';
 
 const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
@@ -54,6 +55,9 @@ function publicStation(s) {
     // The signature image itself is only sent by the agreement routes.
     agreement: s.agreement ? { version: s.agreement.version, signed_name: s.agreement.signed_name, signed_title: s.agreement.signed_title, signed_at: s.agreement.signed_at } : null,
     approved_at: s.approved_at || null,
+    delivery_method: s.delivery_method || 'portal',
+    ftp_host: s.ftp_host || null,
+    ftp_username: s.ftp_username || null,
     // Only true once someone at the login address pressed the link in the welcome email
     // (or used a password reset sent there). Older logins never proved it.
     email_verified: s.email_verified === true
@@ -425,6 +429,14 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
   // ---- signed-in stations ----
   app.get('/api/me', auth, (req, res) => res.json({ station: publicStation(req.station) }));
 
+  // Approved FTP affiliates can rotate their own FTP Buddy password if they misplace it.
+  app.post('/api/me/ftp/rotate', auth, approved, limiter(5, 15 * 60 * 1000), wrap(async (req, res) => {
+    const s = req.station;
+    if (!ftpBuddyEnabled() || !s.ftp_credential_id) return bad(res, 404, 'No automatic FTP login is active on this station.');
+    const ftp_setup = await rotateStationFtpPassword(s.ftp_credential_id);
+    res.json({ ftp_setup });
+  }));
+
   // A new delivery address only takes effect once someone at that address confirms it,
   // so a station cannot point the show notices at a third party.
   app.patch('/api/me', auth, limiter(20, 15 * 60 * 1000), wrap(async (req, res) => {
@@ -586,14 +598,39 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     }
     const patch = { approved: want };
     if (want && !s.approved) patch.approved_at = new Date().toISOString();
+    let ftp_setup = null;
+    if (ftpBuddyEnabled()) {
+      if (want && !s.approved && s.delivery_method === 'ftp') {
+        if (!s.ftp_credential_id) {
+          const prov = await provisionStationFtp(s);
+          patch.ftp_credential_id = prov.credentialId;
+          patch.ftp_username = prov.username;
+          patch.ftp_host = prov.host;
+          ftp_setup = { host: prov.host, username: prov.username, password: prov.password, setupCard: prov.setupCard };
+        } else {
+          await setStationFtpStatus(s.ftp_credential_id, 'ACTIVE');
+        }
+      } else if (!want && s.approved && s.ftp_credential_id) {
+        await setStationFtpStatus(s.ftp_credential_id, 'SUSPENDED');
+      }
+    }
     await store.updateStation(s.id, patch);
     const after = { ...s, ...patch };
     if (want && !s.approved) {
+      const ftpNote = ftp_setup ? `\n\nAUTOMATIC FTP DELIVERY:\n${ftp_setup.setupCard}\nFiles: ALT-01.mp3 through ALT-08.mp3 (switched each Wednesday at 6:00 AM CT for Sunday's show).` : '';
       const copy = after.agreement ? `\n\nYour completed agreement is below, and you can view it any time after you log in.\n\n${completedAgreementText(after)}` : '';
       await sendMail({ to: s.email, subject: 'Your Altered station login is on',
-        text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.\n\nFletcher Ford\nAltered with Fletcher Ford${copy}` });
+        text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.${ftpNote}\n\nFletcher Ford\nAltered with Fletcher Ford${copy}` });
     }
-    res.json({ station: adminStation(after) });
+    res.json({ station: adminStation(after), ...(ftp_setup ? { ftp_setup } : {}) });
+  }));
+
+  app.post('/api/admin/stations/:id/ftp/rotate', auth, admin, wrap(async (req, res) => {
+    const s = await store.getStation(req.params.id);
+    if (!s || !s.ftp_credential_id) return bad(res, 404, 'This station does not have an active FTP login.');
+    if (!ftpBuddyEnabled()) return bad(res, 503, 'FTP Buddy is not configured.');
+    const ftp_setup = await rotateStationFtpPassword(s.ftp_credential_id);
+    res.json({ ftp_setup });
   }));
 
   // Decline a request, or remove a station login altogether. Its sessions stop working at once.
@@ -601,6 +638,9 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     const s = await store.getStation(req.params.id);
     if (!s) return bad(res, 404, 'Station not found.');
     if (s.is_admin) return bad(res, 400, 'The show team login cannot be deleted here.');
+    if (s.ftp_credential_id && ftpBuddyEnabled()) {
+      await revokeStationFtp(s.ftp_credential_id).catch((e) => console.error(JSON.stringify({ msg: 'ftp revoke failed', id: s.id, error: String(e) })));
+    }
     await store.deleteStation(s.id);
     console.warn(JSON.stringify({ msg: 'station deleted', id: s.id, by: req.station.id }));
     res.json({ ok: true });
@@ -690,7 +730,16 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     }
     await store.putShow(num, show);
     forgetCurrent();
-    res.json({ show: publicShow(show), emailed, mail_failed: failed.length > 0, failed, mail_enabled: mailEnabled() });
+    let ftp_drop = null;
+    if (ftpBuddyEnabled() && config.ftpBuddySlotId) {
+      try {
+        ftp_drop = await pushShowToFtpDrop(show, files, fileKey);
+      } catch (e) {
+        console.error(JSON.stringify({ msg: 'ftp drop sync failed', show: num, error: String(e) }));
+        ftp_drop = { error: String(e && e.message || e) };
+      }
+    }
+    res.json({ show: publicShow(show), emailed, mail_failed: failed.length > 0, failed, mail_enabled: mailEnabled(), ...(ftp_drop ? { ftp_drop } : {}) });
   }));
 
   app.use('/api', (req, res) => bad(res, 404, 'Not found.'));
