@@ -54,11 +54,14 @@ async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), s
   const files = await makeFiles();
   const app = createApp({ store, files, clock: () => currentMs });
   const server = app.listen(0);
+  let lastRequestTarget = null;
+  server.prependListener('request', (incoming) => { lastRequestTarget = incoming.url; });
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
   test.after(() => server.close());
 
   async function req(method, urlPath, { token, headers: extra, body, rawBody } = {}) {
+    lastRequestTarget = null;
     const headers = { ...extra };
     if (token !== undefined) headers.Authorization = `Bearer ${token}`;
     let payload = rawBody;
@@ -77,9 +80,11 @@ async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), s
   }
 
   function rawHttp({ method, path: urlPath, headers = {}, body }) {
+    lastRequestTarget = null;
     return new Promise((resolve, reject) => {
       const r = http.request({ hostname: '127.0.0.1', port, method, path: urlPath, headers }, (res) => {
         const chunks = [];
+        res.on('error', reject);
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
@@ -117,17 +122,25 @@ async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), s
     rawHttp,
     mcpCall,
     provisionKey,
+    getLastRequestTarget: () => lastRequestTarget,
     setNow: (ms) => { currentMs = typeof ms === 'string' ? Date.parse(ms) : ms; },
     getNow: () => currentMs
   };
 }
 
+function headerVal(headers, name) {
+  if (typeof headers.get === 'function') return headers.get(name);
+  const v = headers[name.toLowerCase()];
+  if (v === undefined) return null;
+  return Array.isArray(v) ? v.join(', ') : v;
+}
+
 function assertPrivateNoStoreNoValidators(headers, label) {
-  assert.equal(headers.get('cache-control'), 'private, no-store', `${label}: cache-control`);
-  assert.equal(headers.get('etag'), null, `${label}: no ETag`);
-  assert.equal(headers.get('last-modified'), null, `${label}: no Last-Modified`);
-  assert.equal(headers.get('access-control-allow-origin'), null, `${label}: no ACAO`);
-  assert.equal(headers.get('x-content-type-options'), 'nosniff', `${label}: nosniff`);
+  assert.equal(headerVal(headers, 'cache-control'), 'private, no-store', `${label}: cache-control`);
+  assert.equal(headerVal(headers, 'etag'), null, `${label}: no ETag`);
+  assert.equal(headerVal(headers, 'last-modified'), null, `${label}: no Last-Modified`);
+  assert.equal(headerVal(headers, 'access-control-allow-origin'), null, `${label}: no ACAO`);
+  assert.equal(headerVal(headers, 'x-content-type-options'), 'nosniff', `${label}: nosniff`);
 }
 
 test('positive & null parity, exact field allowlist, and types across REST and MCP', async () => {
@@ -399,7 +412,6 @@ test('rejected selectors on REST (query/body/path/method) and MCP (query/argumen
     '/api/v1/current-show?id=42',
     '/api/v1/current-show?preview=true',
     '/api/v1/current-show?includeDrafts=1',
-    '/api/v1/current-show?',
     '/api/v1/openapi.json?foo=1',
     '/docs?foo=1'
   ]) {
@@ -407,7 +419,99 @@ test('rejected selectors on REST (query/body/path/method) and MCP (query/argumen
     assert.equal(r.status, 400, `${badQuery} must be rejected with 400`);
     assertPrivateNoStoreNoValidators(r.headers, badQuery);
     assert.equal('show' in r.json, false);
+    assert.equal(r.text.includes('2026-12-20'), false);
   }
+
+  // Raw node:http success controls (same transport without trailing '?')
+  const rawRestControl = await h.rawHttp({
+    method: 'GET',
+    path: '/api/v1/current-show',
+    headers: { Authorization: `Bearer ${key.token}` }
+  });
+  assert.equal(h.getLastRequestTarget(), '/api/v1/current-show');
+  assert.equal(rawRestControl.status, 200);
+  assertPrivateNoStoreNoValidators(rawRestControl.headers, 'rawHttp REST control');
+  assert.deepEqual(rawRestControl.json, { show: { number: '42', airDate: '2026-12-20' } });
+
+  const rawOpenApiControl = await h.rawHttp({
+    method: 'GET',
+    path: '/api/v1/openapi.json',
+    headers: { Authorization: `Bearer ${key.token}` }
+  });
+  assert.equal(h.getLastRequestTarget(), '/api/v1/openapi.json');
+  assert.equal(rawOpenApiControl.status, 200);
+  assertPrivateNoStoreNoValidators(rawOpenApiControl.headers, 'rawHttp OpenAPI control');
+  assert.equal(rawOpenApiControl.json.openapi, '3.1.0');
+
+  const rawDocsControl = await h.rawHttp({
+    method: 'GET',
+    path: '/docs',
+    headers: { Authorization: `Bearer ${key.token}` }
+  });
+  assert.equal(h.getLastRequestTarget(), '/docs');
+  assert.equal(rawDocsControl.status, 200);
+  assertPrivateNoStoreNoValidators(rawDocsControl.headers, 'rawHttp Docs control');
+  assert.match(headerVal(rawDocsControl.headers, 'content-type') || '', /^text\/html/);
+
+  const mcpCallRawPayload = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'get_current_show', arguments: {} }
+  });
+  const rawMcpControl = await h.rawHttp({
+    method: 'POST',
+    path: '/api/mcp',
+    headers: {
+      Authorization: `Bearer ${key.token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'Content-Length': String(Buffer.byteLength(mcpCallRawPayload))
+    },
+    body: mcpCallRawPayload
+  });
+  assert.equal(h.getLastRequestTarget(), '/api/mcp');
+  assert.equal(rawMcpControl.status, 200);
+  assertPrivateNoStoreNoValidators(rawMcpControl.headers, 'rawHttp MCP control');
+  assert.deepEqual(rawMcpControl.json.result.structuredContent, { show: { number: '42', airDate: '2026-12-20' } });
+
+  // Bare trailing '?' via literal node:http path (avoids fetch/undici URL normalization)
+  for (const bareQueryPath of ['/api/v1/current-show?', '/api/v1/openapi.json?', '/docs?']) {
+    const r = await h.rawHttp({
+      method: 'GET',
+      path: bareQueryPath,
+      headers: { Authorization: `Bearer ${key.token}` }
+    });
+    assert.equal(h.getLastRequestTarget(), bareQueryPath, `${bareQueryPath} wire target retains '?'`);
+    assert.equal(r.status, 400, `${bareQueryPath} must be rejected with 400`);
+    assertPrivateNoStoreNoValidators(r.headers, bareQueryPath);
+    assert.match(headerVal(r.headers, 'content-type') || '', /^application\/json/);
+    assert.equal(r.json.error.code, 'invalid_request');
+    assert.equal('show' in r.json, false);
+    assert.equal(r.text.includes('2026-12-20'), false);
+    assert.equal(r.text.includes('"42"'), false);
+  }
+
+  const rawMcpBareQuery = await h.rawHttp({
+    method: 'POST',
+    path: '/api/mcp?',
+    headers: {
+      Authorization: `Bearer ${key.token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'Content-Length': String(Buffer.byteLength(mcpCallRawPayload))
+    },
+    body: mcpCallRawPayload
+  });
+  assert.equal(h.getLastRequestTarget(), '/api/mcp?', 'POST /api/mcp? wire target retains ?');
+  assert.equal(rawMcpBareQuery.status, 400, 'POST /api/mcp? must be rejected with 400');
+  assertPrivateNoStoreNoValidators(rawMcpBareQuery.headers, 'POST /api/mcp?');
+  assert.match(headerVal(rawMcpBareQuery.headers, 'content-type') || '', /^application\/json/);
+  assert.equal(rawMcpBareQuery.json.error.code, 'invalid_request');
+  assert.equal('show' in rawMcpBareQuery.json, false);
+  assert.equal('result' in rawMcpBareQuery.json, false);
+  assert.equal(rawMcpBareQuery.text.includes('2026-12-20'), false);
+  assert.equal(rawMcpBareQuery.text.includes('"42"'), false);
 
   // GET with request body via raw HTTP client (Content-Length and Transfer-Encoding: chunked)
   const bodyOnGet = await h.rawHttp({
