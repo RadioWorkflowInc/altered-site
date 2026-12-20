@@ -10,6 +10,7 @@ import path from 'node:path';
 
 process.env.NODE_ENV = 'test';
 process.env.DATA_BACKEND = 'memory';
+delete process.env.DATA_FILE;
 process.env.FILES_BACKEND = 'local';
 process.env.LOCAL_FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'altered-cs-'));
 process.env.SESSION_SECRET = 'test-secret-test-secret-test-secret-123';
@@ -18,6 +19,7 @@ process.env.ALLOWED_ORIGINS = 'https://www.alteredradio.com';
 process.env.TIME_ZONE = 'America/Chicago';
 process.env.REQUIRE_AGREEMENT = 'false';
 
+const { config } = await import('../src/config.js');
 const { createApp } = await import('../src/app.js');
 const { makeStore } = await import('../src/store.js');
 const { makeFiles } = await import('../src/files.js');
@@ -51,7 +53,9 @@ function makeSyntheticKey(keyId = 'ops-handoff-1') {
 async function createTestHarness(opts = {}) {
   const { nowMs = Date.parse('2026-12-20T18:00:00Z'), store: customStore } = opts;
   let currentMs = nowMs;
+  assert.equal(config.dataFile, '', 'synthetic test harness must never bind DATA_FILE');
   const store = customStore || await makeStore();
+  assert.equal(store.file || '', '', 'synthetic memory store must remain isolated from disk files');
   const files = await makeFiles();
   const appOpts = { store, files, clock: () => currentMs };
   if (Object.hasOwn(opts, 'enableInternalCurrentShowApi')) {
@@ -778,28 +782,11 @@ test('auth matrix: default deny, isolated bearer keys, scope enforcement, immedi
   await h.store.deleteMachineKey(live.keyId);
   assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 401);
 
-  // 5) Future expires_at lifecycle (valid before expiry, 401 after clock crosses expires_at; timezone-less fails closed)
-  const expiring = await h.provisionKey('ops-expiring-1', { expires_at: '2026-12-20T18:05:00Z' });
-  assert.equal((await h.req('GET', '/api/v1/current-show', { token: expiring.token })).status, 200);
-  h.setNow('2026-12-20T18:05:00Z');
-  assert.equal((await h.req('GET', '/api/v1/current-show', { token: expiring.token })).status, 401);
-  const tzless = await h.provisionKey('ops-tzless-1', { expires_at: '2099-12-20T18:05:00' });
-  assert.equal((await h.req('GET', '/api/v1/current-show', { token: tzless.token })).status, 401);
-  // Firestore Timestamp-like expires_at returned by FirestoreStore
-  const fsTsKey = makeSyntheticKey('ops-fsts-1');
-  const origGetKeyTs = h.store.getMachineKey.bind(h.store);
-  h.store.getMachineKey = async (id) => (
-    id === fsTsKey.keyId
-      ? { ...fsTsKey.record, expires_at: { toMillis: () => Date.parse('2026-12-20T19:00:00Z') } }
-      : origGetKeyTs(id)
-  );
-  assert.equal((await h.req('GET', '/api/v1/current-show', { token: fsTsKey.token })).status, 200);
-  h.store.getMachineKey = origGetKeyTs;
-
   // Confirm stored record contains only one-way digest, never plaintext secret
-  const storedRaw = JSON.stringify(await h.store.getMachineKey(expiring.keyId));
-  assert.equal(storedRaw.includes(expiring.secret), false);
-  assert.equal(storedRaw.includes(expiring.token), false);
+  const digestCheckKey = await h.provisionKey('ops-digest-check-1');
+  const storedRaw = JSON.stringify(await h.store.getMachineKey(digestCheckKey.keyId));
+  assert.equal(storedRaw.includes(digestCheckKey.secret), false);
+  assert.equal(storedRaw.includes(digestCheckKey.token), false);
 
   // Auth store failure -> fail closed with 503
   const origGetKey = h.store.getMachineKey.bind(h.store);
@@ -809,6 +796,146 @@ test('auth matrix: default deny, isolated bearer keys, scope enforcement, immedi
   assert.equal(authOutage.json.error.code, 'auth_unavailable');
   assert.equal(authOutage.text.includes('SECRET_AUTH_STORE_FAILURE'), false);
   h.store.getMachineKey = origGetKey;
+});
+
+test('strict fail-closed expires_at validation and exact expiry boundaries', async () => {
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+  // Explicit null (no expiry) succeeds on REST and MCP
+  const noExpiryKey = await h.provisionKey('ops-null-exp-1', { expires_at: null });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: noExpiryKey.token })).status, 200);
+  const mcpNullExp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: noExpiryKey.token }
+  );
+  assert.equal(mcpNullExp.status, 200);
+
+  // Valid Z, leap day, positive/negative offsets, fractional seconds, and exact expiry boundaries
+  const validBoundaryCases = [
+    ['utc-z', '2026-12-20T18:05:00Z', '2026-12-20T18:04:59.999Z', '2026-12-20T18:05:00.000Z'],
+    ['neg-offset', '2026-12-20T12:05:00-06:00', '2026-12-20T18:04:59.999Z', '2026-12-20T18:05:00.000Z'],
+    ['pos-offset', '2026-12-20T23:35:00+05:30', '2026-12-20T18:04:59.999Z', '2026-12-20T18:05:00.000Z'],
+    ['frac-ms', '2026-12-20T18:05:00.500Z', '2026-12-20T18:05:00.499Z', '2026-12-20T18:05:00.500Z'],
+    ['frac-us-offset', '2026-12-20T18:05:00.123456+00:00', '2026-12-20T18:05:00.122Z', '2026-12-20T18:05:00.123Z'],
+    ['leap-day', '2028-02-29T00:00:00Z', '2028-02-28T23:59:59.999Z', '2028-02-29T00:00:00.000Z']
+  ];
+  let expIdx = 0;
+  for (const [label, expValue, beforeIso, atIso] of validBoundaryCases) {
+    const k = await h.provisionKey(`ops-exp-ok-${++expIdx}`, { expires_at: expValue });
+    const ip = { 'X-Forwarded-For': `198.51.100.${10 + expIdx}` };
+    h.setNow(beforeIso);
+    assert.equal((await h.req('GET', '/api/v1/current-show', { token: k.token, headers: ip })).status, 200, `${label}: valid before boundary`);
+    h.setNow(atIso);
+    const atRes = await h.req('GET', '/api/v1/current-show', { token: k.token, headers: ip });
+    assert.equal(atRes.status, 401, `${label}: expired at boundary`);
+    assertPrivateNoStoreNoValidators(atRes.headers, `${label}: expired at boundary`);
+    assert.equal(atRes.json.error.code, 'unauthorized');
+    assert.equal(atRes.text.includes('2026-12-20'), false);
+  }
+  h.setNow('2026-12-20T18:00:00Z');
+
+  // Omitted expires_at fails closed with generic 401 on REST and MCP
+  const omittedExpKey = makeSyntheticKey('ops-exp-omitted-1');
+  const omittedRecord = { ...omittedExpKey.record };
+  delete omittedRecord.expires_at;
+  await h.store.putMachineKey(omittedExpKey.keyId, omittedRecord);
+  const omittedRes = await h.req('GET', '/api/v1/current-show', { token: omittedExpKey.token, headers: { 'X-Forwarded-For': '198.51.100.30' } });
+  assert.equal(omittedRes.status, 401, 'omitted expires_at must fail closed with 401');
+  assertPrivateNoStoreNoValidators(omittedRes.headers, 'omitted expires_at');
+  assert.equal(omittedRes.json.error.code, 'unauthorized');
+  const omittedMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test' } } },
+    { token: omittedExpKey.token, headers: { 'X-Forwarded-For': '198.51.100.30' } }
+  );
+  assert.equal(omittedMcp.status, 401, 'MCP initialize rejects omitted expires_at with 401');
+
+  // Empty, blank, malformed, future impossible calendar dates, invalid time/offset, and wrong types -> generic 401 (never 500)
+  const invalidExpiresCases = [
+    ['undefined', undefined],
+    ['empty string', ''],
+    ['blank whitespace', '   '],
+    ['missing timezone', '2099-12-20T18:05:00'],
+    ['date only', '2099-12-20'],
+    ['space separator', '2099-12-20 18:05:00Z'],
+    ['padded whitespace', ' 2099-12-20T18:05:00Z '],
+    ['garbage Z suffix', 'garbageZ'],
+    ['trailing dot fraction', '2099-12-20T18:05:00.Z'],
+    ['compact offset without colon', '2099-12-20T18:05:00+0500'],
+    ['lowercase t and z', '2099-12-20t18:05:00z'],
+    ['non-leap Feb 29', '2099-02-29T12:00:00Z'],
+    ['century non-leap Feb 29', '2100-02-29T12:00:00Z'],
+    ['Feb 30 rollover', '2099-02-30T12:00:00Z'],
+    ['Apr 31 rollover', '2099-04-31T12:00:00Z'],
+    ['month 13', '2099-13-01T12:00:00Z'],
+    ['month 00', '2099-00-10T12:00:00Z'],
+    ['day 00', '2099-01-00T12:00:00Z'],
+    ['hour 24', '2099-12-20T24:00:00Z'],
+    ['hour 25', '2099-12-20T25:00:00Z'],
+    ['minute 60', '2099-12-20T12:60:00Z'],
+    ['second 60', '2099-12-20T12:00:60Z'],
+    ['offset hour 24', '2099-12-20T12:00:00+24:00'],
+    ['offset hour -25', '2099-12-20T12:00:00-25:00'],
+    ['offset minute 60', '2099-12-20T12:00:00+05:60'],
+    ['numeric epoch', 4099999999000],
+    ['boolean', true],
+    ['array', []],
+    ['plain object', {}],
+    ['JS Date instance', new Date('2099-12-20T18:05:00Z')]
+  ];
+  let badIdx = 0;
+  for (const [label, badVal] of invalidExpiresCases) {
+    const k = await h.provisionKey(`ops-exp-bad-${++badIdx}`, { expires_at: badVal });
+    const ip = { 'X-Forwarded-For': `198.51.100.${40 + badIdx}` };
+    const r = await h.req('GET', '/api/v1/current-show', { token: k.token, headers: ip });
+    assert.equal(r.status, 401, `invalid expires_at (${label}) must return generic 401, not 200/500`);
+    assertPrivateNoStoreNoValidators(r.headers, `invalid expires_at (${label})`);
+    assert.equal(r.json.error.code, 'unauthorized');
+    assert.equal(r.text.includes('2026-12-20'), false);
+  }
+
+  // Firestore Timestamp (real SDK value object + mock) & adversarial getters/prototypes -> fail closed with generic 401
+  const { Timestamp } = await import('@google-cloud/firestore');
+  const fsTsKey = makeSyntheticKey('ops-fsts-1');
+  const origGetKeyTs = h.store.getMachineKey.bind(h.store);
+  let customRecord = { ...fsTsKey.record, expires_at: Timestamp.fromMillis(Date.parse('2026-12-20T19:00:00Z')) };
+  h.store.getMachineKey = async (id) => (id === fsTsKey.keyId ? customRecord : origGetKeyTs(id));
+  const tsIp = { 'X-Forwarded-For': '198.51.100.200' };
+  h.setNow('2026-12-20T18:59:59.999Z');
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: fsTsKey.token, headers: tsIp })).status, 200);
+  h.setNow('2026-12-20T19:00:00.000Z');
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: fsTsKey.token, headers: tsIp })).status, 401);
+  h.setNow('2026-12-20T18:00:00Z');
+
+  const protoInheritedRecord = Object.assign(Object.create({ expires_at: null }), fsTsKey.record);
+  delete protoInheritedRecord.expires_at;
+  const throwingExpiresRecord = { ...fsTsKey.record };
+  Object.defineProperty(throwingExpiresRecord, 'expires_at', {
+    enumerable: true,
+    get() { throw new Error('getter boom'); }
+  });
+  const throwingToMillisObj = {};
+  Object.defineProperty(throwingToMillisObj, 'toMillis', {
+    enumerable: true,
+    get() { throw new Error('toMillis getter boom'); }
+  });
+
+  for (const [tsLabel, badRec] of [
+    ['NaN toMillis', { ...fsTsKey.record, expires_at: { toMillis: () => NaN } }],
+    ['Infinity toMillis', { ...fsTsKey.record, expires_at: { toMillis: () => Infinity } }],
+    ['-Infinity toMillis', { ...fsTsKey.record, expires_at: { toMillis: () => -Infinity } }],
+    ['string toMillis', { ...fsTsKey.record, expires_at: { toMillis: () => '4099999999000' } }],
+    ['throwing toMillis()', { ...fsTsKey.record, expires_at: { toMillis: () => { throw new Error('corrupt timestamp'); } } }],
+    ['throwing toMillis getter', { ...fsTsKey.record, expires_at: throwingToMillisObj }],
+    ['throwing expires_at getter', throwingExpiresRecord],
+    ['prototype-inherited expires_at', protoInheritedRecord]
+  ]) {
+    customRecord = badRec;
+    const r = await h.req('GET', '/api/v1/current-show', { token: fsTsKey.token, headers: tsIp });
+    assert.equal(r.status, 401, `invalid expires_at (${tsLabel}) must return generic 401`);
+    assert.equal(r.json.error.code, 'unauthorized');
+  }
+  h.store.getMachineKey = origGetKeyTs;
 });
 
 test('protected OpenAPI spec, HTML docs, and MCP C1-C3 copy parity, confidentiality, and zero external assets', async () => {

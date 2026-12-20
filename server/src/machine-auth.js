@@ -42,17 +42,68 @@ function timingSafeHexEqual(candidateHex, storedHex) {
   return crypto.timingSafeEqual(candidateBuf, storedBuf);
 }
 
-const ISO_TZ_RE = /(?:Z|[+-]\d{2}:\d{2})$/i;
+const ZONED_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:(Z)|([+-])(\d{2}):(\d{2}))$/;
 
-function isExpired(expiresAt, nowMs) {
-  if (expiresAt == null || expiresAt === '') return false;
-  if (typeof expiresAt === 'object' && typeof expiresAt.toMillis === 'function') {
-    const ms = expiresAt.toMillis();
+function parseStrictZonedIsoMs(value) {
+  if (typeof value !== 'string') return null;
+  const m = ZONED_ISO_RE.exec(value);
+  if (!m) return null;
+
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const frac = m[7];
+  const isUtc = m[8] === 'Z';
+  const offsetSign = m[9];
+  const offsetHour = m[10] === undefined ? 0 : Number(m[10]);
+  const offsetMinute = m[11] === undefined ? 0 : Number(m[11]);
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  if (!isUtc && (offsetHour > 23 || offsetMinute > 59)) return null;
+
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() !== month - 1 ||
+    checkDate.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const ms = frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+  const offsetMs = isUtc
+    ? 0
+    : (offsetSign === '+' ? 1 : -1) * (offsetHour * 60 + offsetMinute) * 60 * 1000;
+  const epochMs = Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMs;
+  return Number.isFinite(epochMs) ? epochMs : null;
+}
+
+function isExpired(record, nowMs) {
+  let expiresAt;
+  try {
+    if (!Object.hasOwn(record, 'expires_at')) return true;
+    expiresAt = record.expires_at;
+  } catch {
+    return true;
+  }
+  if (expiresAt === null) return false;
+  if (typeof expiresAt === 'object' && !Array.isArray(expiresAt)) {
+    let ms;
+    try {
+      const toMillis = expiresAt.toMillis;
+      if (typeof toMillis !== 'function') return true;
+      ms = toMillis.call(expiresAt);
+    } catch {
+      return true;
+    }
     return typeof ms !== 'number' || !Number.isFinite(ms) || ms <= nowMs;
   }
-  if (typeof expiresAt !== 'string' || !ISO_TZ_RE.test(expiresAt.trim())) return true;
-  const parsed = Date.parse(expiresAt.trim());
-  return !Number.isFinite(parsed) || parsed <= nowMs;
+  const parsedMs = parseStrictZonedIsoMs(expiresAt);
+  return parsedMs === null || parsedMs <= nowMs;
 }
 
 // Authenticates a private internal Altered machine bearer key against fresh store state.
@@ -99,7 +150,7 @@ export async function authenticateMachineRequest(req, { store, requiredScope = C
     return { ok: false, status: 401, code: 'unauthorized' };
   }
   const nowMs = clock();
-  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || isExpired(record.expires_at, nowMs)) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || isExpired(record, nowMs)) {
     return { ok: false, status: 401, code: 'unauthorized' };
   }
 
