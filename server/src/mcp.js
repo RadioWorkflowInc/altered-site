@@ -117,7 +117,7 @@ function handleInitialize(id, params) {
         name: 'altered-current-show',
         version: CONTRACT.apiVersion
       },
-      instructions: CONTRACT.caveat
+      instructions: `${CONTRACT.caveat} ${CONTRACT.confidentialityNotice}`
     })
   };
 }

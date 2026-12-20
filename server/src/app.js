@@ -9,7 +9,7 @@ import { sendMail, mailEnabled } from './mail.js';
 import { agreementTerms, agreementView, completedAgreementText, parseApplication } from './agreement.js';
 import { ftpBuddyEnabled, provisionStationFtp, pushShowToFtpDrop, revokeStationFtp, rotateStationFtpPassword, setStationFtpStatus } from './ftpbuddy.js';
 import { selectLegacyOnAir } from './current-show.js';
-import { createInternalApi } from './internal-api.js';
+import { createInternalApi, mountDormantInternalApiGuard } from './internal-api.js';
 
 const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
@@ -126,7 +126,14 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now,
 
 const tooMany = (res) => res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
 
-export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now, requireAgreement = config.requireAgreement }) {
+export function createApp({
+  store,
+  files,
+  registerMaxConfirms = REGISTER_MAX_CONFIRMS,
+  clock = Date.now,
+  requireAgreement = config.requireAgreement,
+  enableInternalCurrentShowApi = false
+}) {
   const app = express();
   // Cloud Run has exactly one proxy in front (the Google front end), which appends the
   // real client address to X-Forwarded-For. Trust that one hop only; anything further
@@ -136,10 +143,16 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
 
   const onAir = (shows) => selectLegacyOnAir(shows, { clock, timeZone: config.timeZone });
 
-  // Private internal current-show lookup (REST /api/v1/*, stateless MCP /api/mcp, protected /docs).
-  // Mounted before legacy CORS/JSON middleware so it keeps strict origin rejection, no widened CORS,
-  // private no-store caching, and dedicated machine auth without affecting legacy public/portal routes.
-  createInternalApi({ store, clock, timeZone: () => config.timeZone, limiter }).mount(app);
+  // Private internal current-show lookup (REST /api/v1/current-show, /api/v1/openapi.json,
+  // stateless MCP /api/mcp, protected /docs) is dormant by default (fail-closed) and enabled
+  // only via explicit strict-true in-process wiring. Normal boot (src/index.js) leaves it off;
+  // when dormant, the four paths return generic 404 with X-Robots-Tag: noindex, nofollow,
+  // private no-store, no auth challenge, no branding, no CORS widening, and zero store reads.
+  if (enableInternalCurrentShowApi === true) {
+    createInternalApi({ store, clock, timeZone: () => config.timeZone, limiter }).mount(app);
+  } else {
+    mountDormantInternalApiGuard(app);
+  }
 
   // ---- CORS: only the website may call this API from a browser ----
   app.use((req, res, next) => {

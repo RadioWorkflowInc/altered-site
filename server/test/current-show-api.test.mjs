@@ -48,11 +48,16 @@ function makeSyntheticKey(keyId = 'ops-handoff-1') {
   return { keyId, secret, token, record };
 }
 
-async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), store: customStore } = {}) {
+async function createTestHarness(opts = {}) {
+  const { nowMs = Date.parse('2026-12-20T18:00:00Z'), store: customStore } = opts;
   let currentMs = nowMs;
   const store = customStore || await makeStore();
   const files = await makeFiles();
-  const app = createApp({ store, files, clock: () => currentMs });
+  const appOpts = { store, files, clock: () => currentMs };
+  if (Object.hasOwn(opts, 'enableInternalCurrentShowApi')) {
+    appOpts.enableInternalCurrentShowApi = opts.enableInternalCurrentShowApi;
+  }
+  const app = createApp(appOpts);
   const server = app.listen(0);
   let lastRequestTarget = null;
   server.prependListener('request', (incoming) => { lastRequestTarget = incoming.url; });
@@ -128,6 +133,11 @@ async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), s
   };
 }
 
+// Explicit trusted in-process opt-in used only for synthetic enabled-API tests.
+function createEnabledHarness(opts = {}) {
+  return createTestHarness({ ...opts, enableInternalCurrentShowApi: true });
+}
+
 function headerVal(headers, name) {
   if (typeof headers.get === 'function') return headers.get(name);
   const v = headers[name.toLowerCase()];
@@ -136,6 +146,7 @@ function headerVal(headers, name) {
 }
 
 function assertPrivateNoStoreNoValidators(headers, label) {
+  assert.equal(headerVal(headers, 'x-robots-tag'), 'noindex, nofollow', `${label}: x-robots-tag`);
   assert.equal(headerVal(headers, 'cache-control'), 'private, no-store', `${label}: cache-control`);
   assert.equal(headerVal(headers, 'etag'), null, `${label}: no ETag`);
   assert.equal(headerVal(headers, 'last-modified'), null, `${label}: no Last-Modified`);
@@ -144,7 +155,7 @@ function assertPrivateNoStoreNoValidators(headers, label) {
 }
 
 test('positive & null parity, exact field allowlist, and types across REST and MCP', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-parity-1');
 
   // Empty store -> valid null parity
@@ -214,7 +225,7 @@ test('positive & null parity, exact field allowlist, and types across REST and M
 
 test('midnight rollover in America/Chicago, fresh uncached lookup, visibility changes, and unchanged legacy cache', async () => {
   // 2026-12-20T05:59:59Z === 2026-12-19 23:59:59 America/Chicago (UTC-6 in winter)
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T05:59:59Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T05:59:59Z') });
   const key = await h.provisionKey('ops-rollover-1');
 
   let listCalls = 0;
@@ -283,7 +294,7 @@ test('midnight rollover in America/Chicago, fresh uncached lookup, visibility ch
 });
 
 test('ambiguous ties, incomplete source, and store failures return safe errors (never null or stale)', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-errors-1');
 
   // Prime a valid current show first so we prove errors never fall back to stale data
@@ -377,7 +388,7 @@ test('ambiguous ties, incomplete source, and store failures return safe errors (
 });
 
 test('no validators/304 even with conditional headers on REST, MCP, OpenAPI, and docs', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-nocache-1');
   await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
 
@@ -401,7 +412,7 @@ test('no validators/304 even with conditional headers on REST, MCP, OpenAPI, and
 });
 
 test('rejected selectors on REST (query/body/path/method) and MCP (query/arguments/params/envelope)', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-selectors-1');
   await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
 
@@ -621,7 +632,7 @@ test('rejected selectors on REST (query/body/path/method) and MCP (query/argumen
 });
 
 test('auth matrix: default deny, isolated bearer keys, scope enforcement, immediate revocation, and initialize auth', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
 
   // Bootstrap admin + approved station to confirm portal tokens/cookies are rejected on new surfaces
@@ -800,9 +811,13 @@ test('auth matrix: default deny, isolated bearer keys, scope enforcement, immedi
   h.store.getMachineKey = origGetKey;
 });
 
-test('protected OpenAPI spec and self-contained HTML docs parity, confidentiality, and zero external assets', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+test('protected OpenAPI spec, HTML docs, and MCP C1-C3 copy parity, confidentiality, and zero external assets', async () => {
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-docs-1');
+
+  const c1RightsClause = 'Confers no rights or licence to Program content or station access; do not republish, redistribute externally, or use outside internal handoff verification.';
+  const c3NumberDesc = 'Display edition number as a string (schedule label only; not a station, asset, or download entitlement identifier).';
+  const c3Auth401Desc = 'Missing, invalid, unapproved, expired, or revoked machine key.';
 
   const specRes = await h.req('GET', '/api/v1/openapi.json', { token: key.token });
   assert.equal(specRes.status, 200);
@@ -811,26 +826,84 @@ test('protected OpenAPI spec and self-contained HTML docs parity, confidentialit
   assert.equal(spec.openapi, '3.1.0');
   assert.equal('servers' in spec, false, 'must not infer API host/servers');
   assert.ok(spec.info.description.includes('Not a public guide'));
-  assert.deepEqual(spec.paths['/api/v1/current-show'].get.parameters, []);
-  assert.equal(spec.paths['/api/v1/current-show'].get.operationId, CONTRACT.toolName);
+  assert.ok(spec.info.description.includes('proof of broadcast'));
+  assert.ok(spec.info.description.includes(c1RightsClause), 'OpenAPI info.description includes C1 rights/licence clause');
+  assert.ok(spec.info.description.includes(CONTRACT.confidentialityNotice), 'OpenAPI info.description includes confidentialityNotice');
+
+  const getShowOp = spec.paths['/api/v1/current-show'].get;
+  assert.deepEqual(getShowOp.parameters, []);
+  assert.equal(getShowOp.operationId, CONTRACT.toolName);
+  assert.ok(getShowOp.description.includes(c1RightsClause), 'OpenAPI operation description includes C1 clause');
+  assert.ok(getShowOp.description.includes(CONTRACT.confidentialityNotice), 'OpenAPI operation description includes confidentialityNotice');
+  assert.ok(getShowOp.description.includes("status === 'published'"));
+  assert.ok(getShowOp.description.includes('reversible'));
+  assert.ok(getShowOp.description.includes('TIME_ZONE'));
+  assert.ok(getShowOp.description.includes('America/Chicago'));
+  assert.ok(getShowOp.description.includes('not viewer time'));
+  assert.ok(getShowOp.responses['200'].description.includes("status === 'published'"));
+  assert.ok(getShowOp.responses['200'].description.includes('reversible'));
+  assert.ok(getShowOp.responses['200'].description.includes('TIME_ZONE'));
+  assert.ok(getShowOp.responses['200'].description.includes('America/Chicago'));
+  assert.ok(getShowOp.responses['200'].description.includes('errors rather than null'));
+  assert.deepEqual(getShowOp.responses['200'].headers['X-Robots-Tag'], { schema: { type: 'string', enum: ['noindex, nofollow'] } });
+
+  // C3: exact display number description and aligned 401 wording across all OpenAPI paths (keeping 403 separate)
+  assert.equal(spec.components.schemas.CurrentShow.properties.number.description, c3NumberDesc);
+  for (const p of ['/api/v1/current-show', '/api/v1/openapi.json', '/docs']) {
+    assert.equal(spec.paths[p].get.responses['401'].description, c3Auth401Desc, `OpenAPI ${p} 401 aligned`);
+    assert.match(spec.paths[p].get.responses['403'].description, /current_show:read/);
+    assert.notEqual(spec.paths[p].get.responses['401'].description, spec.paths[p].get.responses['403'].description);
+  }
+
   assert.deepEqual(
-    spec.paths['/api/v1/current-show'].get.responses['200'].content['application/json'].examples.currentEdition.value,
+    getShowOp.responses['200'].content['application/json'].examples.currentEdition.value,
     { show: { number: '42', airDate: '2026-12-20' } }
   );
   assert.deepEqual(
-    spec.paths['/api/v1/current-show'].get.responses['200'].content['application/json'].examples.noCurrentEdition.value,
+    getShowOp.responses['200'].content['application/json'].examples.noCurrentEdition.value,
     { show: null }
   );
   assert.deepEqual(spec.components.schemas.CurrentShowResponse, CURRENT_SHOW_OUTPUT_SCHEMA);
 
-  // Parity with MCP tools/list schemas
+  // Parity with actual synthetic MCP initialize instructions and tools/list (including outputSchema)
+  const initRes = await h.mcpCall({
+    jsonrpc: '2.0',
+    id: 'c1-init',
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'handoff-check', version: '1.0.0' } }
+  }, { token: key.token });
+  assert.equal(initRes.status, 200);
+  assertPrivateNoStoreNoValidators(initRes.headers, 'MCP initialize C1-C3');
+  const instructions = initRes.json.result.instructions;
+  assert.ok(instructions.includes(CONTRACT.confidentialityNotice), 'MCP initialize instructions includes exact confidentialityNotice');
+  assert.ok(instructions.includes(c1RightsClause), 'MCP initialize instructions includes C1 rights/licence clause');
+  assert.ok(instructions.includes("status === 'published'"));
+  assert.ok(instructions.includes('reversible'));
+  assert.ok(instructions.includes('TIME_ZONE'));
+  assert.ok(instructions.includes('America/Chicago'));
+  assert.ok(instructions.includes('not viewer time'));
+  assert.ok(instructions.includes('proof of broadcast'));
+
   const listRes = await h.mcpCall({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: key.token });
   assert.equal(listRes.status, 200);
+  assertPrivateNoStoreNoValidators(listRes.headers, 'MCP tools/list C1-C3');
   assert.equal(listRes.json.result.tools.length, 1);
   const mcpTool = listRes.json.result.tools[0];
   assert.equal(mcpTool.name, CONTRACT.toolName);
+  assert.ok(mcpTool.description.includes(CONTRACT.confidentialityNotice), 'MCP tools/list description includes exact confidentialityNotice');
+  assert.ok(mcpTool.description.includes(c1RightsClause), 'MCP tools/list description includes C1 rights/licence clause');
+  assert.ok(mcpTool.description.includes("status === 'published'"));
+  assert.ok(mcpTool.description.includes('reversible'));
+  assert.ok(mcpTool.description.includes('TIME_ZONE'));
+  assert.ok(mcpTool.description.includes('America/Chicago'));
+  assert.ok(mcpTool.description.includes('not viewer time'));
+  assert.ok(mcpTool.description.includes('proof of broadcast'));
   assert.deepEqual(mcpTool.inputSchema, CURRENT_SHOW_INPUT_SCHEMA);
   assert.deepEqual(mcpTool.outputSchema, CURRENT_SHOW_OUTPUT_SCHEMA);
+  assert.equal(mcpTool.outputSchema.properties.show.oneOf[0].properties.number.description, c3NumberDesc);
+  assert.ok(mcpTool.outputSchema.properties.show.description.includes("status === 'published'"));
+  assert.ok(mcpTool.outputSchema.properties.show.description.includes('reversible'));
+  assert.ok(mcpTool.outputSchema.properties.show.description.includes('errors rather than null'));
   assert.deepEqual(spec['x-mcp'].tools[0], mcpTool);
 
   // Protected HTML docs
@@ -840,6 +913,15 @@ test('protected OpenAPI spec and self-contained HTML docs parity, confidentialit
   assert.match(docsRes.headers.get('content-type'), /^text\/html/);
   assert.match(docsRes.headers.get('content-security-policy'), /default-src 'none'/);
   assert.ok(docsRes.text.includes('Not a public guide'));
+  assert.ok(docsRes.text.includes('proof of broadcast'));
+  assert.ok(docsRes.text.includes(c1RightsClause), 'HTML docs includes C1 rights/licence clause');
+  assert.ok(docsRes.text.includes(CONTRACT.confidentialityNotice), 'HTML docs includes exact confidentialityNotice');
+  assert.ok(docsRes.text.includes(c3NumberDesc), 'HTML docs includes exact C3 display number description');
+  assert.ok(docsRes.text.includes(c3Auth401Desc), 'HTML docs includes aligned C3 401 wording');
+  assert.ok(docsRes.text.includes('TIME_ZONE'));
+  assert.ok(docsRes.text.includes('America/Chicago'));
+  assert.ok(docsRes.text.includes('not viewer time'));
+  assert.ok(docsRes.text.includes('reversible'));
   assert.ok(docsRes.text.includes('get_current_show'));
   assert.ok(docsRes.text.includes('/api/v1/current-show'));
   assert.ok(docsRes.text.includes('/api/mcp'));
@@ -849,16 +931,42 @@ test('protected OpenAPI spec and self-contained HTML docs parity, confidentialit
   assert.equal(/https?:\/\//i.test(docsRes.text), false, 'no external URLs or inferred hosts in docs');
   assert.equal(/<link\b|<img\b|src=|href=/i.test(docsRes.text), false, 'no external assets in docs');
 
-  // Confidentiality check: no marketing CNAME, Cloud Run service label, or real key patterns
-  for (const bodyText of [specRes.text, docsRes.text]) {
+  // C2 & C3 & Confidentiality sweep across all four surfaces: no "on-air"/"on air", no "database ID", no inferred host/key leaks
+  for (const [label, bodyText] of [
+    ['OpenAPI', specRes.text],
+    ['HTML docs', docsRes.text],
+    ['MCP initialize', initRes.text],
+    ['MCP tools/list', listRes.text]
+  ]) {
+    assert.equal(/\bon[- ]air\b/i.test(bodyText), false, `${label} must not imply on-air broadcast`);
+    assert.equal(/database id/i.test(bodyText), false, `${label} must not claim not a database ID`);
     for (const forbidden of ['alteredradio.com', 'altered-portal', 'run.app', 'alt_int_']) {
-      assert.equal(bodyText.includes(forbidden), false, `must not contain ${forbidden}`);
+      assert.equal(bodyText.includes(forbidden), false, `${label} must not contain ${forbidden}`);
     }
   }
+
+  // Enabled aliases, trailing slashes, and HEAD/method denials all carry X-Robots-Tag: noindex, nofollow
+  for (const aliasPath of ['/api/v1/current-show/', '/API/V1/CURRENT-SHOW', '/api/v1/openapi.json/', '/docs/', '/DOCS']) {
+    const r = await h.req('GET', aliasPath, { token: key.token });
+    assert.equal(r.status, 200, `${aliasPath} succeeds with auth`);
+    assertPrivateNoStoreNoValidators(r.headers, `GET ${aliasPath}`);
+
+    const headDenied = await h.req('HEAD', aliasPath, { token: key.token });
+    assert.equal(headDenied.status, 405, `HEAD ${aliasPath} -> 405`);
+    assert.equal(headDenied.text, '');
+    assertPrivateNoStoreNoValidators(headDenied.headers, `HEAD ${aliasPath}`);
+  }
+  const mcpSlash = await h.mcpCall({ jsonrpc: '2.0', id: 'slash', method: 'tools/list' }, { token: key.token, urlPath: '/api/mcp/' });
+  assert.equal(mcpSlash.status, 200);
+  assertPrivateNoStoreNoValidators(mcpSlash.headers, 'POST /api/mcp/');
+  const mcpHead = await h.req('HEAD', '/api/mcp', { token: key.token });
+  assert.equal(mcpHead.status, 405);
+  assert.equal(mcpHead.text, '');
+  assertPrivateNoStoreNoValidators(mcpHead.headers, 'HEAD /api/mcp');
 });
 
 test('MCP protocol behavior, bounds, Origin validation per transport, rate limits, and unchanged legacy CORS', async () => {
-  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const h = await createEnabledHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
   const key = await h.provisionKey('ops-proto-1');
   await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
 
@@ -1085,4 +1193,105 @@ test('MCP protocol behavior, bounds, Origin validation per transport, rate limit
   h.setNow('2026-12-27T06:00:01Z');
   const showsAfter = await h.req('GET', '/api/shows', { token: boot.json.token });
   assert.equal(showsAfter.json.on_air, 43);
+});
+
+test('dormancy by default: real production boot defaults fail closed with 404, X-Robots-Tag, no challenge/branding/reads, and unchanged legacy routes', async () => {
+  // Exact production default (enableInternalCurrentShowApi omitted, matching src/index.js)
+  // plus non-boolean truthy opt-in values that must also remain fail-closed off.
+  const dormantModes = [
+    ['omitted (production default)', {}],
+    ['false', { enableInternalCurrentShowApi: false }],
+    ['string "true"', { enableInternalCurrentShowApi: 'true' }],
+    ['number 1', { enableInternalCurrentShowApi: 1 }],
+    ['object {}', { enableInternalCurrentShowApi: {} }]
+  ];
+  for (const [modeLabel, optOverride] of dormantModes) {
+    const h = await createTestHarness({
+      nowMs: Date.parse('2026-12-20T18:00:00Z'),
+      ...optOverride
+    });
+    const key = await h.provisionKey('ops-dormant-1');
+    await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+    let listShowsCalls = 0;
+    let getKeyCalls = 0;
+    const origListShows = h.store.listShows.bind(h.store);
+    const origGetMachineKey = h.store.getMachineKey.bind(h.store);
+    h.store.listShows = async () => { listShowsCalls++; return origListShows(); };
+    h.store.getMachineKey = async (id) => { getKeyCalls++; return origGetMachineKey(id); };
+
+    const dormantTargets = [
+      ['GET', '/api/v1/current-show'],
+      ['GET', '/api/v1/current-show/'],
+      ['GET', '/API/V1/CURRENT-SHOW'],
+      ['GET', '/api/v1/current-show?date=2026-12-20'],
+      ['GET', '/api/v1/current-show/42'],
+      ['HEAD', '/api/v1/current-show'],
+      ['OPTIONS', '/api/v1/current-show'],
+      ['POST', '/api/v1/current-show'],
+      ['GET', '/api/v1/openapi.json'],
+      ['GET', '/api/v1/openapi.json/'],
+      ['HEAD', '/api/v1/openapi.json'],
+      ['OPTIONS', '/api/v1/openapi.json'],
+      ['POST', '/api/mcp'],
+      ['POST', '/api/mcp/'],
+      ['POST', '/API/MCP'],
+      ['GET', '/api/mcp'],
+      ['DELETE', '/api/mcp'],
+      ['HEAD', '/api/mcp'],
+      ['OPTIONS', '/api/mcp'],
+      ['GET', '/docs'],
+      ['GET', '/docs/'],
+      ['GET', '/DOCS/'],
+      ['HEAD', '/docs'],
+      ['OPTIONS', '/docs']
+    ];
+
+    for (const [method, urlPath] of dormantTargets) {
+      const body = method === 'POST'
+        ? { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test' } } }
+        : undefined;
+      for (const reqOpts of [
+        { token: key.token, headers: { Origin: 'https://www.alteredradio.com' }, body },
+        { body }
+      ]) {
+        const r = await h.req(method, urlPath, reqOpts);
+        assert.equal(r.status, 404, `mode=${modeLabel} ${method} ${urlPath} must return 404`);
+        assertPrivateNoStoreNoValidators(r.headers, `dormant mode=${modeLabel} ${method} ${urlPath}`);
+        assert.equal(r.headers.get('www-authenticate'), null, 'no auth challenge when dormant');
+        assert.equal(r.headers.get('allow'), null, 'no Allow header when dormant');
+        assert.equal(r.headers.get('mcp-protocol-version'), null, 'no MCP header when dormant');
+        assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+        if (method === 'HEAD') {
+          assert.equal(r.text, '', 'HEAD returns empty body');
+        } else {
+          assert.deepEqual(r.json, { error: 'Not found.' }, 'generic 404 payload with no branding');
+          for (const forbidden of ['Altered', 'current_show', 'mcp', 'openapi', 'docs', '2026-12-20', '42']) {
+            assert.equal(r.text.toLowerCase().includes(forbidden.toLowerCase()), false, `dormant body leaks no ${forbidden}`);
+          }
+        }
+      }
+    }
+
+    assert.equal(listShowsCalls, 0, `mode=${modeLabel} must perform zero show store reads`);
+    assert.equal(getKeyCalls, 0, `mode=${modeLabel} must perform zero machine key store reads`);
+
+    // Unrelated legacy routes remain completely unchanged
+    const health = await h.req('GET', '/api/health', { headers: { Origin: 'https://www.alteredradio.com' } });
+    assert.equal(health.status, 200);
+    assert.equal(health.text, 'ok');
+    assert.equal(health.headers.get('access-control-allow-origin'), 'https://www.alteredradio.com');
+    assert.equal(health.headers.get('x-robots-tag'), null, 'unrelated legacy route gets no X-Robots-Tag');
+
+    const legacyCur = await h.req('GET', '/api/current-show', { headers: { Origin: 'https://www.alteredradio.com' } });
+    assert.equal(legacyCur.status, 200);
+    assert.equal(legacyCur.headers.get('cache-control'), 'public, max-age=10');
+    assert.equal(legacyCur.headers.get('access-control-allow-origin'), 'https://www.alteredradio.com');
+    assert.equal(legacyCur.headers.get('x-robots-tag'), null);
+    assert.equal(legacyCur.json.number, 42);
+
+    const legacyOpt = await h.req('OPTIONS', '/api/current-show', { headers: { Origin: 'https://www.alteredradio.com' } });
+    assert.equal(legacyOpt.status, 204);
+    assert.equal(legacyOpt.headers.get('access-control-allow-origin'), 'https://www.alteredradio.com');
+  }
 });

@@ -11,10 +11,14 @@ export const CONTRACT = Object.freeze({
   docsPath: '/docs',
   toolName: 'get_current_show',
   toolTitle: 'Get Current Show',
+  displayNumberDescription:
+    'Display edition number as a string (schedule label only; not a station, asset, or download entitlement identifier).',
+  unauthorized401Description:
+    'Missing, invalid, unapproved, expired, or revoked machine key.',
   toolDescription:
-    'Look up the single current on-air Altered edition (display number and guide calendar date only). Accepts no parameters. Returns {"show":null} when no published edition has reached its air date.',
+    "Look up the latest eligible portal edition with status === 'published' (a reversible portal admin designation) and a guide calendar air date on or before today in the server TIME_ZONE (default America/Chicago; guide date, not viewer time). Returns only the display edition number (schedule label only; not a station, asset, or download entitlement identifier) and guide calendar date, accepts no parameters, and returns {\"show\":null} when no eligible published edition exists (distinct from ambiguous-tie, incomplete-source, or availability errors).",
   caveat:
-    'Private internal schedule-only lookup for authorized Altered programming operators. Confirms whether a handoff sheet matches the edition the portal currently lists on air. Not a public guide, station entitlement, download permission, or proof of broadcast.',
+    "Private internal schedule-only lookup for authorized Altered programming operators to compare a handoff sheet against the latest eligible portal edition (status === 'published', a reversible portal admin designation, with guide calendar air date on or before today in server TIME_ZONE, default America/Chicago; guide date, not viewer time). Not a public guide, station entitlement, download permission, or proof of broadcast. Confers no rights or licence to Program content or station access; do not republish, redistribute externally, or use outside internal handoff verification.",
   confidentialityNotice:
     'Confidential internal interface. Do not publish externally or infer a public host from marketing domains or service labels.',
   examples: Object.freeze({
@@ -37,13 +41,13 @@ export const CURRENT_SHOW_ITEM_SCHEMA = Object.freeze({
     number: {
       type: 'string',
       pattern: '^[1-9][0-9]*$',
-      description: 'Display edition number as a string (not a database ID).'
+      description: CONTRACT.displayNumberDescription
     },
     airDate: {
       type: 'string',
       format: 'date',
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$',
-      description: 'Guide calendar air date in YYYY-MM-DD format with no client timezone shift.'
+      description: 'Guide calendar air date in YYYY-MM-DD format evaluated against the server TIME_ZONE (default America/Chicago), not viewer time, with no client timezone shift.'
     }
   }
 });
@@ -58,7 +62,7 @@ export const CURRENT_SHOW_OUTPUT_SCHEMA = Object.freeze({
         CURRENT_SHOW_ITEM_SCHEMA,
         { type: 'null' }
       ],
-      description: 'Current on-air edition, or null when no published edition has reached its air date.'
+      description: "Latest eligible portal edition with status === 'published' (a reversible portal admin designation) and guide calendar air date on or before today in server TIME_ZONE (default America/Chicago; guide date, not viewer time), or null when no eligible published edition exists (ambiguous-tie, incomplete-source, and store failures return errors rather than null)."
     }
   }
 });
@@ -157,7 +161,7 @@ export function buildMcpToolDefinition() {
   return {
     name: CONTRACT.toolName,
     title: CONTRACT.toolTitle,
-    description: `${CONTRACT.toolDescription} ${CONTRACT.caveat}`,
+    description: `${CONTRACT.toolDescription} ${CONTRACT.caveat} ${CONTRACT.confidentialityNotice}`,
     inputSchema: structuredClone(CURRENT_SHOW_INPUT_SCHEMA),
     outputSchema: structuredClone(CURRENT_SHOW_OUTPUT_SCHEMA),
     annotations: {
@@ -172,13 +176,18 @@ export function buildMcpToolDefinition() {
 // OpenAPI 3.1 document generated from the single contract.
 // Deliberately omits `servers` so no host/origin is inferred from CNAME or service label.
 export function buildOpenApiSpec() {
+  const privateHeadersSpec = () => ({
+    'Cache-Control': {
+      schema: { type: 'string', enum: ['private, no-store'] }
+    },
+    'X-Robots-Tag': {
+      schema: { type: 'string', enum: ['noindex, nofollow'] }
+    }
+  });
+
   const errorResponse = (description, code) => ({
     description,
-    headers: {
-      'Cache-Control': {
-        schema: { type: 'string', enum: ['private, no-store'] }
-      }
-    },
+    headers: privateHeadersSpec(),
     content: {
       'application/json': {
         schema: { $ref: '#/components/schemas/ErrorResponse' },
@@ -199,27 +208,23 @@ export function buildOpenApiSpec() {
       [CONTRACT.restPath]: {
         get: {
           operationId: CONTRACT.toolName,
-          summary: 'Look up the current on-air Altered edition',
-          description: `${CONTRACT.toolDescription} ${CONTRACT.caveat}`,
+          summary: 'Look up the latest eligible published Altered portal edition',
+          description: `${CONTRACT.toolDescription} ${CONTRACT.caveat} ${CONTRACT.confidentialityNotice}`,
           parameters: [],
           responses: {
             '200': {
-              description: 'Fresh current-edition lookup result (or null when no published edition has reached its air date).',
-              headers: {
-                'Cache-Control': {
-                  schema: { type: 'string', enum: ['private, no-store'] }
-                }
-              },
+              description: "Fresh lookup of the latest eligible portal edition with status === 'published' (a reversible portal admin designation) and guide calendar air date on or before today in server TIME_ZONE (default America/Chicago; guide date, not viewer time), or {\"show\":null} when no eligible published edition exists. Ambiguous same-date ties, incomplete source rows, and store failures return errors rather than null.",
+              headers: privateHeadersSpec(),
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/CurrentShowResponse' },
                   examples: {
                     currentEdition: {
-                      summary: 'Synthetic current edition',
+                      summary: 'Synthetic latest eligible published edition',
                       value: structuredClone(CONTRACT.examples.positive)
                     },
                     noCurrentEdition: {
-                      summary: 'No published edition currently on air',
+                      summary: 'No eligible published edition (valid empty lookup)',
                       value: structuredClone(CONTRACT.examples.empty)
                     }
                   }
@@ -227,11 +232,11 @@ export function buildOpenApiSpec() {
               }
             },
             '400': errorResponse('Rejected selector, query parameter, or request body.', 'invalid_request'),
-            '401': errorResponse('Missing, invalid, or revoked internal bearer API key.', 'unauthorized'),
-            '403': errorResponse('Valid key lacking current_show:read scope, or disallowed Origin.', 'insufficient_scope'),
+            '401': errorResponse(CONTRACT.unauthorized401Description, 'unauthorized'),
+            '403': errorResponse('Valid machine key lacking current_show:read scope, or disallowed Origin.', 'insufficient_scope'),
             '405': errorResponse('Only GET is allowed.', 'method_not_allowed'),
             '429': errorResponse('Rate limit exceeded.', 'rate_limited'),
-            '500': errorResponse('Ambiguous or incomplete show source.', 'ambiguous_current_show'),
+            '500': errorResponse('Ambiguous same-date tie or incomplete show source.', 'ambiguous_current_show'),
             '503': errorResponse('Show or authentication store unavailable.', 'source_unavailable')
           }
         }
@@ -244,11 +249,7 @@ export function buildOpenApiSpec() {
           responses: {
             '200': {
               description: 'OpenAPI 3.1 JSON document.',
-              headers: {
-                'Cache-Control': {
-                  schema: { type: 'string', enum: ['private, no-store'] }
-                }
-              },
+              headers: privateHeadersSpec(),
               content: {
                 'application/json': {
                   schema: { type: 'object' }
@@ -256,8 +257,8 @@ export function buildOpenApiSpec() {
               }
             },
             '400': errorResponse('Query parameters or request body are not allowed.', 'invalid_request'),
-            '401': errorResponse('Missing, invalid, or revoked internal bearer API key.', 'unauthorized'),
-            '403': errorResponse('Missing required scope or disallowed Origin.', 'insufficient_scope'),
+            '401': errorResponse(CONTRACT.unauthorized401Description, 'unauthorized'),
+            '403': errorResponse('Valid machine key lacking current_show:read scope, or disallowed Origin.', 'insufficient_scope'),
             '405': errorResponse('Only GET is allowed.', 'method_not_allowed'),
             '429': errorResponse('Rate limit exceeded.', 'rate_limited'),
             '503': errorResponse('Authentication store unavailable.', 'auth_unavailable')
@@ -272,11 +273,7 @@ export function buildOpenApiSpec() {
           responses: {
             '200': {
               description: 'Self-contained HTML documentation (no external assets).',
-              headers: {
-                'Cache-Control': {
-                  schema: { type: 'string', enum: ['private, no-store'] }
-                }
-              },
+              headers: privateHeadersSpec(),
               content: {
                 'text/html': {
                   schema: { type: 'string' }
@@ -284,8 +281,8 @@ export function buildOpenApiSpec() {
               }
             },
             '400': errorResponse('Query parameters or request body are not allowed.', 'invalid_request'),
-            '401': errorResponse('Missing, invalid, or revoked internal bearer API key.', 'unauthorized'),
-            '403': errorResponse('Missing required scope or disallowed Origin.', 'insufficient_scope'),
+            '401': errorResponse(CONTRACT.unauthorized401Description, 'unauthorized'),
+            '403': errorResponse('Valid machine key lacking current_show:read scope, or disallowed Origin.', 'insufficient_scope'),
             '405': errorResponse('Only GET is allowed.', 'method_not_allowed'),
             '429': errorResponse('Rate limit exceeded.', 'rate_limited'),
             '503': errorResponse('Authentication store unavailable.', 'auth_unavailable')
@@ -299,7 +296,7 @@ export function buildOpenApiSpec() {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'Altered Internal API Key',
-          description: `Revocable Altered-only internal integration bearer key with explicit ${CONTRACT.requiredScope} scope. Portal cookies, FTP credentials, and staff sessions are not accepted.`
+          description: `Revocable Altered-only internal integration bearer machine key with explicit ${CONTRACT.requiredScope} scope. ${CONTRACT.unauthorized401Description} Valid keys lacking ${CONTRACT.requiredScope} return 403. Portal cookies, FTP credentials, and staff sessions are not accepted.`
         }
       },
       schemas: {
@@ -381,16 +378,20 @@ export function renderProtectedDocsHtml() {
     <li>Header: <code>Authorization: Bearer &lt;ALTERED_INTERNAL_API_KEY&gt;</code></li>
     <li>Required explicit scope: <code>${escapeHtml(CONTRACT.requiredScope)}</code></li>
     <li>Applies to all internal endpoints: <code>GET ${escapeHtml(CONTRACT.restPath)}</code>, <code>POST ${escapeHtml(CONTRACT.mcpPath)}</code> (including <code>initialize</code>), <code>GET ${escapeHtml(CONTRACT.openApiPath)}</code>, and <code>GET ${escapeHtml(CONTRACT.docsPath)}</code>.</li>
-    <li>Absent, invalid, unapproved, expired, or revoked key: HTTP <code>401</code>. Valid key lacking scope: HTTP <code>403</code>.</li>
+    <li>${escapeHtml(CONTRACT.unauthorized401Description)} HTTP <code>401</code>. Valid machine key lacking <code>${escapeHtml(CONTRACT.requiredScope)}</code> scope or disallowed Origin: HTTP <code>403</code>.</li>
     <li>Portal cookies, station/staff sessions, and FTP credentials are not accepted.</li>
-    <li>Responses are always fresh with <code>Cache-Control: private, no-store</code> and no ETag/304 validators.</li>
+    <li>Responses are always fresh with <code>Cache-Control: private, no-store</code>, <code>X-Robots-Tag: noindex, nofollow</code>, and no ETag/304 validators.</li>
   </ul>
 
   <h2>REST Endpoint</h2>
-  <p><code>GET ${escapeHtml(CONTRACT.restPath)}</code> — accepts no query parameters, path selectors, or request body.</p>
+  <p><code>GET ${escapeHtml(CONTRACT.restPath)}</code> — accepts no query parameters, path selectors, or request body. Selects the latest eligible portal edition with <code>status === 'published'</code> (a reversible portal admin designation) whose guide calendar air date is on or before today in server <code>TIME_ZONE</code> (default <code>America/Chicago</code>; guide date, not viewer time).</p>
+  <ul>
+    <li><code>show.number</code> — ${escapeHtml(CONTRACT.displayNumberDescription)}</li>
+    <li><code>show.airDate</code> — Guide calendar air date in <code>YYYY-MM-DD</code> format evaluated in server <code>TIME_ZONE</code> (default <code>America/Chicago</code>), not viewer time, with no client timezone shift.</li>
+  </ul>
   <h3>Synthetic Positive Response (200)</h3>
   <pre>${escapeHtml(positiveJson)}</pre>
-  <h3>Synthetic No-Current-Edition Response (200)</h3>
+  <h3>Synthetic No-Eligible-Edition Response (200)</h3>
   <pre>${escapeHtml(emptyJson)}</pre>
 
   <h2>Stateless Streamable HTTP MCP Endpoint</h2>
@@ -411,10 +412,10 @@ export function renderProtectedDocsHtml() {
   <table>
     <thead><tr><th>Condition</th><th>REST Status</th><th>MCP Behavior</th></tr></thead>
     <tbody>
-      <tr><td>No published edition has reached its air date</td><td><code>200</code> with <code>{"show":null}</code></td><td><code>200</code> with <code>isError: false</code>, <code>structuredContent: {"show":null}</code></td></tr>
+      <tr><td>No eligible portal edition (no row with <code>status === 'published'</code>, a reversible portal admin designation, and guide calendar air date on or before today in server <code>TIME_ZONE</code>, default <code>America/Chicago</code>; guide date, not viewer time)</td><td><code>200</code> with <code>{"show":null}</code></td><td><code>200</code> with <code>isError: false</code>, <code>structuredContent: {"show":null}</code></td></tr>
       <tr><td>Query/body/argument selector override</td><td><code>400</code></td><td>JSON-RPC error <code>-32602</code> (or HTTP <code>400</code> for query string)</td></tr>
-      <tr><td>Missing, invalid, or revoked bearer key</td><td><code>401</code></td><td>HTTP <code>401</code> (including on <code>initialize</code>)</td></tr>
-      <tr><td>Valid key without <code>${escapeHtml(CONTRACT.requiredScope)}</code> or disallowed Origin</td><td><code>403</code></td><td>HTTP <code>403</code></td></tr>
+      <tr><td>${escapeHtml(CONTRACT.unauthorized401Description)}</td><td><code>401</code></td><td>HTTP <code>401</code> (including on <code>initialize</code>)</td></tr>
+      <tr><td>Valid machine key without <code>${escapeHtml(CONTRACT.requiredScope)}</code> scope or disallowed Origin</td><td><code>403</code></td><td>HTTP <code>403</code></td></tr>
       <tr><td>Ambiguous same-date tie or incomplete source</td><td><code>500</code></td><td><code>200</code> tool result with <code>isError: true</code> (never <code>null</code>)</td></tr>
       <tr><td>Store unavailable</td><td><code>503</code></td><td><code>200</code> tool result with <code>isError: true</code> (never <code>null</code>)</td></tr>
     </tbody>

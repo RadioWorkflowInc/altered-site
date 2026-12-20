@@ -19,6 +19,9 @@ import {
 
 const MCP_MAX_BODY_BYTES = 16 * 1024;
 const DOCS_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const ROBOTS_HEADER = 'noindex, nofollow';
+const DORMANT_INTERNAL_PATH_RE = /^\/(?:api\/v1\/(?:current-show|openapi\.json)|api\/mcp|docs)(?:\/|$)/i;
+const DORMANT_NOT_FOUND_BODY = Buffer.from(JSON.stringify({ error: 'Not found.' }), 'utf8');
 
 function applyPrivateHeaders(res) {
   res.removeHeader('ETag');
@@ -27,6 +30,7 @@ function applyPrivateHeaders(res) {
   res.removeHeader('Access-Control-Allow-Headers');
   res.removeHeader('Access-Control-Allow-Methods');
   res.removeHeader('Access-Control-Max-Age');
+  res.setHeader('X-Robots-Tag', ROBOTS_HEADER);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -43,6 +47,7 @@ function sendPrivateJson(res, status, payload, extraHeaders) {
   res.status(status);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Length', String(body.length));
+  if (res.req && res.req.method === 'HEAD') return res.end();
   res.end(body);
 }
 
@@ -53,7 +58,38 @@ function sendPrivateHtml(res, status, html) {
   res.status(status);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Content-Length', String(body.length));
+  if (res.req && res.req.method === 'HEAD') return res.end();
   res.end(body);
+}
+
+// Dormant (fail-closed) guard for the four internal routes when not explicitly enabled in-process.
+// Returns generic 404 with X-Robots-Tag and private no-store, no auth challenge, no branding,
+// no CORS widening, and zero store reads.
+export function mountDormantInternalApiGuard(app) {
+  app.use((req, res, next) => {
+    if (!DORMANT_INTERNAL_PATH_RE.test(req.path)) return next();
+    res.removeHeader('ETag');
+    res.removeHeader('Last-Modified');
+    res.removeHeader('WWW-Authenticate');
+    res.removeHeader('Access-Control-Allow-Origin');
+    res.removeHeader('Access-Control-Allow-Headers');
+    res.removeHeader('Access-Control-Allow-Methods');
+    res.removeHeader('Access-Control-Max-Age');
+    res.setHeader('X-Robots-Tag', ROBOTS_HEADER);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (hasRequestBodyHeaders(req)) {
+      req.pause();
+      req.on('error', () => {});
+      res.setHeader('Connection', 'close');
+    }
+    res.status(404);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Length', String(DORMANT_NOT_FOUND_BODY.length));
+    if (req.method === 'HEAD') return res.end();
+    res.end(DORMANT_NOT_FOUND_BODY);
+  });
 }
 
 function sendPrivateEmpty(res, status, extraHeaders) {
