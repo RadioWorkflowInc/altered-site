@@ -8,6 +8,8 @@ import { sign, verify, hashPassword, checkPassword, safeEqual, stationId } from 
 import { sendMail, mailEnabled } from './mail.js';
 import { agreementTerms, agreementView, completedAgreementText, parseApplication } from './agreement.js';
 import { ftpBuddyEnabled, provisionStationFtp, pushShowToFtpDrop, revokeStationFtp, rotateStationFtpPassword, setStationFtpStatus } from './ftpbuddy.js';
+import { selectLegacyOnAir } from './current-show.js';
+import { createInternalApi } from './internal-api.js';
 
 const SESSION_TTL = 30 * 24 * 3600;
 const DOWNLOAD_TTL = 5 * 60;
@@ -33,10 +35,6 @@ const isEmail = (s) => typeof s === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.tes
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z'));
 
-function today() {
-  // en-CA formats as YYYY-MM-DD.
-  return new Intl.DateTimeFormat('en-CA', { timeZone: config.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-}
 function longDate(iso) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(iso + 'T12:00:00Z'));
 }
@@ -79,11 +77,6 @@ function publicShow(s) {
       n: b.n, title: b.title || '', seconds: Number(b.seconds) || 0, has_file: !!b.has_file, file_name: fileName(s.number, b.n)
     }))
   };
-}
-function onAir(shows) {
-  const t = today();
-  return shows.filter((s) => s.status === 'published' && s.air_date && s.air_date <= t)
-    .sort((a, b) => (a.air_date < b.air_date ? 1 : -1))[0] || null;
 }
 
 // Who the limiter counts. One IPv6 customer normally holds a whole /64 (some a /48), so
@@ -140,6 +133,13 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
   // left in the header was written by the client and is ignored.
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  const onAir = (shows) => selectLegacyOnAir(shows, { clock, timeZone: config.timeZone });
+
+  // Private internal current-show lookup (REST /api/v1/*, stateless MCP /api/mcp, protected /docs).
+  // Mounted before legacy CORS/JSON middleware so it keeps strict origin rejection, no widened CORS,
+  // private no-store caching, and dedicated machine auth without affecting legacy public/portal routes.
+  createInternalApi({ store, clock, timeZone: () => config.timeZone, limiter }).mount(app);
 
   // ---- CORS: only the website may call this API from a browser ----
   app.use((req, res, next) => {

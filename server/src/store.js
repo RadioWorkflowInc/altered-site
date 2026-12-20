@@ -6,9 +6,10 @@ import { config } from './config.js';
 class MemoryStore {
   constructor(file) {
     this.file = file;
-    this.d = { stations: {}, shows: {} };
+    this.d = { stations: {}, shows: {}, machineKeys: {} };
     if (file && fs.existsSync(file)) this.d = JSON.parse(fs.readFileSync(file, 'utf8'));
     this.d.meta = this.d.meta || {};
+    this.d.machineKeys = this.d.machineKeys || {};
   }
   _save() { if (this.file) fs.writeFileSync(this.file, JSON.stringify(this.d)); }
   async getStation(id) { return this.d.stations[id] ? { ...this.d.stations[id] } : null; }
@@ -48,6 +49,20 @@ class MemoryStore {
     this.d.meta[name] = new Date().toISOString(); this._save(); return true;
   }
   async release(name) { delete this.d.meta[name]; this._save(); }
+  // Dedicated machine API key records (one-way digests only; never exposed over HTTP admin routes).
+  async getMachineKey(id) {
+    return Object.hasOwn(this.d.machineKeys, id) ? structuredClone(this.d.machineKeys[id]) : null;
+  }
+  async putMachineKey(id, data) {
+    this.d.machineKeys[id] = structuredClone({ ...data, id }); this._save();
+  }
+  async updateMachineKey(id, patch) {
+    if (!Object.hasOwn(this.d.machineKeys, id)) return;
+    Object.assign(this.d.machineKeys[id], structuredClone(patch)); this._save();
+  }
+  async deleteMachineKey(id) {
+    delete this.d.machineKeys[id]; this._save();
+  }
 }
 
 // After `max` wrong passwords in a row the login is locked. A lock that starts within
@@ -153,6 +168,11 @@ class FirestoreStore {
     catch (e) { if (alreadyExists(e)) return false; throw e; }
   }
   async release(name) { await this.db.collection('meta').doc(name).delete(); }
+  // Read-only lookup for revocable internal integration keys (provisioned out-of-band).
+  async getMachineKey(id) {
+    const snap = await this.db.collection('machine_keys').doc(String(id)).get();
+    return snap.exists ? { ...snap.data(), id: snap.id } : null;
+  }
 }
 
 export async function makeStore() {

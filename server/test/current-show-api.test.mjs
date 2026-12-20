@@ -1,0 +1,984 @@
+// Synthetic tests for the private internal current-show lookup (REST + stateless MCP + protected docs/spec).
+// Uses fake clock and in-memory store only; no network calls to real services or live credentials.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.NODE_ENV = 'test';
+process.env.DATA_BACKEND = 'memory';
+process.env.FILES_BACKEND = 'local';
+process.env.LOCAL_FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'altered-cs-'));
+process.env.SESSION_SECRET = 'test-secret-test-secret-test-secret-123';
+process.env.ADMIN_SETUP_KEY = 'test-setup-key';
+process.env.ALLOWED_ORIGINS = 'https://www.alteredradio.com';
+process.env.TIME_ZONE = 'America/Chicago';
+process.env.REQUIRE_AGREEMENT = 'false';
+
+const { createApp } = await import('../src/app.js');
+const { makeStore } = await import('../src/store.js');
+const { makeFiles } = await import('../src/files.js');
+const {
+  MACHINE_KEY_DIGEST_ALG,
+  MACHINE_KEY_NAMESPACE,
+  MACHINE_KEY_PREFIX,
+  CURRENT_SHOW_READ_SCOPE,
+  digestMachineKeySecret
+} = await import('../src/machine-auth.js');
+const { CONTRACT, CURRENT_SHOW_INPUT_SCHEMA, CURRENT_SHOW_OUTPUT_SCHEMA } = await import('../src/current-show-contract.js');
+
+function makeSyntheticKey(keyId = 'ops-handoff-1') {
+  const secret = crypto.randomBytes(32).toString('base64url');
+  const token = `${MACHINE_KEY_PREFIX}${keyId}.${secret}`;
+  const record = {
+    id: keyId,
+    namespace: MACHINE_KEY_NAMESPACE,
+    integration_id: 'synthetic-handoff-checker',
+    status: 'approved',
+    revoked: false,
+    revoked_at: null,
+    expires_at: null,
+    digest_alg: MACHINE_KEY_DIGEST_ALG,
+    key_digest: digestMachineKeySecret(keyId, secret),
+    scopes: [CURRENT_SHOW_READ_SCOPE]
+  };
+  return { keyId, secret, token, record };
+}
+
+async function createTestHarness({ nowMs = Date.parse('2026-12-20T18:00:00Z'), store: customStore } = {}) {
+  let currentMs = nowMs;
+  const store = customStore || await makeStore();
+  const files = await makeFiles();
+  const app = createApp({ store, files, clock: () => currentMs });
+  const server = app.listen(0);
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  test.after(() => server.close());
+
+  async function req(method, urlPath, { token, headers: extra, body, rawBody } = {}) {
+    const headers = { ...extra };
+    if (token !== undefined) headers.Authorization = `Bearer ${token}`;
+    let payload = rawBody;
+    if (body !== undefined) {
+      if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    const r = await fetch(base + urlPath, { method, headers, body: payload });
+    const ct = r.headers.get('content-type') || '';
+    const text = await r.text();
+    let json = null;
+    if (ct.includes('application/json') && text) {
+      try { json = JSON.parse(text); } catch { json = null; }
+    }
+    return { status: r.status, headers: r.headers, text, json };
+  }
+
+  function rawHttp({ method, path: urlPath, headers = {}, body }) {
+    return new Promise((resolve, reject) => {
+      const r = http.request({ hostname: '127.0.0.1', port, method, path: urlPath, headers }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try { json = JSON.parse(text); } catch { json = null; }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      });
+      r.on('error', reject);
+      if (body !== undefined) r.write(body);
+      r.end();
+    });
+  }
+
+  function mcpCall(body, { token, headers = {}, method = 'POST', urlPath = '/api/mcp' } = {}) {
+    return req(method, urlPath, {
+      token,
+      headers: { Accept: 'application/json, text/event-stream', ...headers },
+      body
+    });
+  }
+
+  async function provisionKey(keyId, overrides = {}) {
+    const k = makeSyntheticKey(keyId);
+    const rec = { ...k.record, ...overrides };
+    await store.putMachineKey(k.keyId, rec);
+    return { ...k, record: rec };
+  }
+
+  return {
+    base,
+    port,
+    store,
+    req,
+    rawHttp,
+    mcpCall,
+    provisionKey,
+    setNow: (ms) => { currentMs = typeof ms === 'string' ? Date.parse(ms) : ms; },
+    getNow: () => currentMs
+  };
+}
+
+function assertPrivateNoStoreNoValidators(headers, label) {
+  assert.equal(headers.get('cache-control'), 'private, no-store', `${label}: cache-control`);
+  assert.equal(headers.get('etag'), null, `${label}: no ETag`);
+  assert.equal(headers.get('last-modified'), null, `${label}: no Last-Modified`);
+  assert.equal(headers.get('access-control-allow-origin'), null, `${label}: no ACAO`);
+  assert.equal(headers.get('x-content-type-options'), 'nosniff', `${label}: nosniff`);
+}
+
+test('positive & null parity, exact field allowlist, and types across REST and MCP', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-parity-1');
+
+  // Empty store -> valid null parity
+  const emptyRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  assert.equal(emptyRest.status, 200);
+  assertPrivateNoStoreNoValidators(emptyRest.headers, 'empty REST');
+  assert.deepEqual(emptyRest.json, { show: null });
+  assert.deepEqual(Object.keys(emptyRest.json), ['show']);
+
+  const emptyMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(emptyMcp.status, 200);
+  assertPrivateNoStoreNoValidators(emptyMcp.headers, 'empty MCP');
+  assert.equal(emptyMcp.json.jsonrpc, '2.0');
+  assert.equal(emptyMcp.json.id, 1);
+  assert.equal(emptyMcp.json.result.isError, false);
+  assert.deepEqual(emptyMcp.json.result.structuredContent, emptyRest.json);
+  assert.deepEqual(JSON.parse(emptyMcp.json.result.content[0].text), emptyRest.json);
+
+  // Add rich show record with extra fields that MUST NOT leak
+  await h.store.putShow(42, {
+    number: 42,
+    title: 'Confidential Synthetic Title',
+    summary: 'Synthetic summary that must not appear',
+    air_date: '2026-12-20',
+    status: 'published',
+    published_at: '2026-12-15T12:00:00Z',
+    created_at: '2026-12-10T12:00:00Z',
+    notified_at: '2026-12-15T12:01:00Z',
+    breaks: [{ n: 1, title: 'Secret Break', seconds: 180, has_file: true }],
+    links: ['https://internal.invalid/download'],
+    media: { bucket: 'private-bucket' },
+    station: { call_letters: 'WTST' },
+    agreement: { signed_name: 'Nobody' },
+    internal_id: 'db_row_999'
+  });
+
+  const posRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  assert.equal(posRest.status, 200);
+  assertPrivateNoStoreNoValidators(posRest.headers, 'positive REST');
+  assert.deepEqual(posRest.json, { show: { number: '42', airDate: '2026-12-20' } });
+  assert.deepEqual(Object.keys(posRest.json), ['show']);
+  assert.deepEqual(Object.keys(posRest.json.show).sort(), ['airDate', 'number']);
+  assert.equal(typeof posRest.json.show.number, 'string');
+  assert.equal(typeof posRest.json.show.airDate, 'string');
+  for (const forbidden of ['Confidential', 'summary', 'Secret Break', 'published_at', 'links', 'media', 'WTST', 'db_row_999', 'title', 'breaks']) {
+    assert.equal(posRest.text.includes(forbidden), false, `REST must not leak ${forbidden}`);
+  }
+
+  // MCP tool call without `arguments` property (also valid for zero-arg tool)
+  const posMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 'req-2', method: 'tools/call', params: { name: 'get_current_show' } },
+    { token: key.token }
+  );
+  assert.equal(posMcp.status, 200);
+  assertPrivateNoStoreNoValidators(posMcp.headers, 'positive MCP');
+  assert.equal(posMcp.json.id, 'req-2');
+  assert.equal(posMcp.json.result.isError, false);
+  assert.deepEqual(posMcp.json.result.structuredContent, posRest.json);
+  assert.deepEqual(JSON.parse(posMcp.json.result.content[0].text), posRest.json);
+  for (const forbidden of ['Confidential', 'summary', 'Secret Break', 'published_at', 'links', 'media', 'WTST', 'db_row_999', 'title', 'breaks']) {
+    assert.equal(posMcp.text.includes(forbidden), false, `MCP must not leak ${forbidden}`);
+  }
+});
+
+test('midnight rollover in America/Chicago, fresh uncached lookup, visibility changes, and unchanged legacy cache', async () => {
+  // 2026-12-20T05:59:59Z === 2026-12-19 23:59:59 America/Chicago (UTC-6 in winter)
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T05:59:59Z') });
+  const key = await h.provisionKey('ops-rollover-1');
+
+  let listCalls = 0;
+  const origListShows = h.store.listShows.bind(h.store);
+  h.store.listShows = async () => {
+    listCalls++;
+    return origListShows();
+  };
+
+  await h.store.putShow(41, { number: 41, title: 'Prior Week', summary: 'S41', air_date: '2026-12-13', status: 'published', breaks: [] });
+  await h.store.putShow(42, { number: 42, title: 'New Week', summary: 'S42', air_date: '2026-12-20', status: 'published', breaks: [] });
+  await h.store.putShow(43, { number: 43, title: 'Draft Older', summary: 'S43', air_date: '2026-12-18', status: 'draft', breaks: [] });
+
+  // Prime legacy public cache at 23:59:59 America/Chicago (UTC is already 2026-12-20!)
+  const legBefore = await h.req('GET', '/api/current-show');
+  assert.equal(legBefore.status, 200);
+  assert.equal(legBefore.headers.get('cache-control'), 'public, max-age=10');
+  assert.equal(legBefore.json.number, 41);
+  assert.equal(legBefore.json.title, 'Prior Week');
+
+  // New REST and MCP before guide midnight -> still 41 (no UTC shift!)
+  const restBefore = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  const mcpBefore = await h.mcpCall(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.deepEqual(restBefore.json, { show: { number: '41', airDate: '2026-12-13' } });
+  assert.deepEqual(mcpBefore.json.result.structuredContent, restBefore.json);
+
+  // Advance clock by 2 seconds across America/Chicago midnight -> 2026-12-20 00:00:01 CST
+  h.setNow('2026-12-20T06:00:01Z');
+
+  // Legacy route STILL serves cached 41 within CURRENT_TTL_MS (unchanged legacy caching)
+  const legDuringCache = await h.req('GET', '/api/current-show');
+  assert.equal(legDuringCache.status, 200);
+  assert.equal(legDuringCache.json.number, 41, 'legacy route preserves 60s in-memory cache');
+
+  // New REST and MCP immediately see rollover to 42 with fresh store reads
+  const callsBeforeFresh = listCalls;
+  const restAfter = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  const mcpAfter = await h.mcpCall(
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(listCalls, callsBeforeFresh + 2, 'each REST and MCP lookup hits the store fresh');
+  assert.deepEqual(restAfter.json, { show: { number: '42', airDate: '2026-12-20' } });
+  assert.deepEqual(mcpAfter.json.result.structuredContent, restAfter.json);
+
+  // Visibility change: unpublish 42 -> immediately drops back to 41; unpublish 41 -> null (no draft/future fallback)
+  await h.store.putShow(42, { number: 42, title: 'New Week', summary: 'S42', air_date: '2026-12-20', status: 'draft', breaks: [] });
+  assert.deepEqual((await h.req('GET', '/api/v1/current-show', { token: key.token })).json, { show: { number: '41', airDate: '2026-12-13' } });
+
+  await h.store.putShow(41, { number: 41, title: 'Prior Week', summary: 'S41', air_date: '2026-12-13', status: 'draft', breaks: [] });
+  await h.store.putShow(44, { number: 44, title: 'Future Only', summary: 'S44', air_date: '2026-12-27', status: 'published', breaks: [] });
+  await h.store.putShow(45, { number: 45, title: 'Undated Draft', summary: '', air_date: null, status: 'draft', breaks: [] });
+
+  const futureDraftRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  const futureDraftMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(futureDraftRest.status, 200);
+  assert.deepEqual(futureDraftRest.json, { show: null });
+  assert.equal(futureDraftMcp.json.result.isError, false);
+  assert.deepEqual(futureDraftMcp.json.result.structuredContent, { show: null });
+});
+
+test('ambiguous ties, incomplete source, and store failures return safe errors (never null or stale)', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-errors-1');
+
+  // Prime a valid current show first so we prove errors never fall back to stale data
+  await h.store.putShow(42, { number: 42, title: 'Current', air_date: '2026-12-20', status: 'published', breaks: [] });
+  assert.deepEqual((await h.req('GET', '/api/v1/current-show', { token: key.token })).json, { show: { number: '42', airDate: '2026-12-20' } });
+
+  // Older tie does NOT make a newer unique winning show ambiguous
+  await h.store.putShow(10, { number: 10, title: 'Old A', air_date: '2026-12-06', status: 'published', breaks: [] });
+  await h.store.putShow(11, { number: 11, title: 'Old B', air_date: '2026-12-06', status: 'published', breaks: [] });
+  assert.deepEqual((await h.req('GET', '/api/v1/current-show', { token: key.token })).json, { show: { number: '42', airDate: '2026-12-20' } });
+
+  // Winning tie -> ambiguous error on both REST and MCP
+  await h.store.putShow(43, { number: 43, title: 'Tied Secret Title', air_date: '2026-12-20', status: 'published', breaks: [] });
+  const ambRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  assert.equal(ambRest.status, 500);
+  assertPrivateNoStoreNoValidators(ambRest.headers, 'ambiguous REST');
+  assert.equal(ambRest.json.error.code, 'ambiguous_current_show');
+  assert.equal('show' in ambRest.json, false);
+  assert.equal(ambRest.text.includes('Tied Secret Title'), false);
+
+  const ambMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(ambMcp.status, 200);
+  assertPrivateNoStoreNoValidators(ambMcp.headers, 'ambiguous MCP');
+  assert.equal(ambMcp.json.result.isError, true);
+  assert.equal(ambMcp.json.result.structuredContent, undefined);
+  assert.equal(JSON.parse(ambMcp.json.result.content[0].text).error.code, 'ambiguous_current_show');
+  assert.equal(ambMcp.text.includes('Tied Secret Title'), false);
+
+  // Incomplete source cases: invalid calendar date, missing air_date on published, bad number, unsafe integer, bad status, null row, future malformed date
+  const incompleteCases = [
+    ['invalid calendar date', [{ number: 42, title: 'BadDate', air_date: '2026-02-30', status: 'published' }]],
+    ['missing air_date on published', [{ number: 42, title: 'NoDate', air_date: null, status: 'published' }]],
+    ['missing display number', [{ number: null, title: 'NoNum', air_date: '2026-12-20', status: 'published' }]],
+    ['non-positive display number', [{ number: 0, title: 'ZeroNum', air_date: '2026-12-20', status: 'published' }]],
+    ['unsafe integer display number', [{ number: 1e21, title: 'HugeNum', air_date: '2026-12-20', status: 'published' }]],
+    ['unknown status', [{ number: 42, title: 'BadStatus', air_date: '2026-12-20', status: 'scheduled' }]],
+    ['null show row', [null]],
+    ['malformed air_date alongside valid current show', [
+      { number: 42, title: 'Valid', air_date: '2026-12-20', status: 'published' },
+      { number: 44, title: 'Corrupt', air_date: 'not-a-date', status: 'published' }
+    ]]
+  ];
+
+  const origList = h.store.listShows.bind(h.store);
+  for (const [label, rows] of incompleteCases) {
+    h.store.listShows = async () => rows;
+    const r = await h.req('GET', '/api/v1/current-show', { token: key.token });
+    assert.equal(r.status, 500, `${label}: REST status`);
+    assertPrivateNoStoreNoValidators(r.headers, `${label} REST`);
+    assert.equal(r.json.error.code, 'incomplete_show_source', `${label}: REST code`);
+    assert.equal('show' in r.json, false);
+
+    const m = await h.mcpCall(
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+      { token: key.token }
+    );
+    assert.equal(m.status, 200, `${label}: MCP HTTP status`);
+    assert.equal(m.json.result.isError, true, `${label}: MCP isError`);
+    assert.equal(m.json.result.structuredContent, undefined, `${label}: MCP no structuredContent`);
+    assert.equal(JSON.parse(m.json.result.content[0].text).error.code, 'incomplete_show_source', `${label}: MCP code`);
+  }
+
+  // Non-array store result -> sanitized 503 source_unavailable
+  h.store.listShows = async () => ({ not: 'an-array' });
+  const nonArrayRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  assert.equal(nonArrayRest.status, 503);
+  assert.equal(nonArrayRest.json.error.code, 'source_unavailable');
+
+  // Store outage / exception -> sanitized 503 on REST, isError on MCP, no raw exception leakage
+  h.store.listShows = async () => { throw new Error('INTERNAL_FIRESTORE_SECRET_STACK_DETAIL'); };
+  const failRest = await h.req('GET', '/api/v1/current-show', { token: key.token });
+  assert.equal(failRest.status, 503);
+  assertPrivateNoStoreNoValidators(failRest.headers, 'store failure REST');
+  assert.equal(failRest.json.error.code, 'source_unavailable');
+  assert.equal(failRest.text.includes('INTERNAL_FIRESTORE_SECRET_STACK_DETAIL'), false);
+
+  const failMcp = await h.mcpCall(
+    { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(failMcp.status, 200);
+  assert.equal(failMcp.json.result.isError, true);
+  assert.equal(failMcp.json.result.structuredContent, undefined);
+  assert.equal(JSON.parse(failMcp.json.result.content[0].text).error.code, 'source_unavailable');
+  assert.equal(failMcp.text.includes('INTERNAL_FIRESTORE_SECRET_STACK_DETAIL'), false);
+
+  h.store.listShows = origList;
+});
+
+test('no validators/304 even with conditional headers on REST, MCP, OpenAPI, and docs', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-nocache-1');
+  await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+  const conditional = {
+    'If-None-Match': '*',
+    'If-Modified-Since': 'Sun, 20 Dec 2026 00:00:00 GMT'
+  };
+
+  for (const urlPath of ['/api/v1/current-show', '/api/v1/openapi.json', '/docs']) {
+    const r = await h.req('GET', urlPath, { token: key.token, headers: conditional });
+    assert.equal(r.status, 200, `${urlPath} never returns 304`);
+    assertPrivateNoStoreNoValidators(r.headers, urlPath);
+  }
+
+  const m = await h.mcpCall(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token, headers: conditional }
+  );
+  assert.equal(m.status, 200);
+  assertPrivateNoStoreNoValidators(m.headers, '/api/mcp conditional');
+});
+
+test('rejected selectors on REST (query/body/path/method) and MCP (query/arguments/params/envelope)', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-selectors-1');
+  await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+  for (const badQuery of [
+    '/api/v1/current-show?date=2026-12-20',
+    '/api/v1/current-show?airDate=2026-12-20',
+    '/api/v1/current-show?number=42',
+    '/api/v1/current-show?id=42',
+    '/api/v1/current-show?preview=true',
+    '/api/v1/current-show?includeDrafts=1',
+    '/api/v1/current-show?',
+    '/api/v1/openapi.json?foo=1',
+    '/docs?foo=1'
+  ]) {
+    const r = await h.req('GET', badQuery, { token: key.token });
+    assert.equal(r.status, 400, `${badQuery} must be rejected with 400`);
+    assertPrivateNoStoreNoValidators(r.headers, badQuery);
+    assert.equal('show' in r.json, false);
+  }
+
+  // GET with request body via raw HTTP client (Content-Length and Transfer-Encoding: chunked)
+  const bodyOnGet = await h.rawHttp({
+    method: 'GET',
+    path: '/api/v1/current-show',
+    headers: {
+      Authorization: `Bearer ${key.token}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength('{"airDate":"2026-12-20"}'))
+    },
+    body: '{"airDate":"2026-12-20"}'
+  });
+  assert.equal(bodyOnGet.status, 400);
+  assert.equal(bodyOnGet.headers['cache-control'], 'private, no-store');
+  assert.equal(bodyOnGet.headers.connection, 'close');
+
+  const chunkedGet = await h.rawHttp({
+    method: 'GET',
+    path: '/api/v1/current-show',
+    headers: {
+      Authorization: `Bearer ${key.token}`,
+      'Transfer-Encoding': 'chunked'
+    },
+    body: '{"airDate":"2026-12-20"}'
+  });
+  assert.equal(chunkedGet.status, 400);
+  assert.equal(chunkedGet.headers['cache-control'], 'private, no-store');
+
+  // Non-GET and body rejections on /api/v1/openapi.json and /docs
+  for (const docPath of ['/api/v1/openapi.json', '/docs']) {
+    const postDoc = await h.req('POST', docPath, { token: key.token, body: {} });
+    assert.equal(postDoc.status, 405, `POST ${docPath} -> 405`);
+    assert.equal(postDoc.headers.get('allow'), 'GET');
+    const bodyDoc = await h.rawHttp({
+      method: 'GET',
+      path: docPath,
+      headers: { Authorization: `Bearer ${key.token}`, 'Content-Length': '2' },
+      body: '{}'
+    });
+    assert.equal(bodyDoc.status, 400, `GET ${docPath} with body -> 400`);
+  }
+
+  // Path override -> 404, non-GET method -> 405
+  const subPath = await h.req('GET', '/api/v1/current-show/42', { token: key.token });
+  assert.equal(subPath.status, 404);
+  assertPrivateNoStoreNoValidators(subPath.headers, 'subpath 404');
+
+  const postRest = await h.req('POST', '/api/v1/current-show', { token: key.token, body: { airDate: '2026-12-20' } });
+  assert.equal(postRest.status, 405);
+  assert.equal(postRest.headers.get('allow'), 'GET');
+  assertPrivateNoStoreNoValidators(postRest.headers, 'POST rest 405');
+
+  // MCP query override -> 400
+  const mcpQuery = await h.mcpCall(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_current_show', arguments: {} } },
+    { token: key.token, urlPath: '/api/mcp?date=2026-12-20' }
+  );
+  assert.equal(mcpQuery.status, 400);
+  assertPrivateNoStoreNoValidators(mcpQuery.headers, 'MCP query 400');
+
+  // MCP unknown / selector tool arguments -> JSON-RPC -32602
+  for (const badArgs of [
+    { date: '2026-12-20' },
+    { airDate: '2026-12-20' },
+    { number: '42' },
+    { id: 42 },
+    { preview: true },
+    { unknown: 'x' },
+    null,
+    [],
+    '42'
+  ]) {
+    const r = await h.mcpCall(
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_current_show', arguments: badArgs } },
+      { token: key.token }
+    );
+    assert.equal(r.status, 200);
+    assert.equal(r.json.error.code, -32602, `arguments=${JSON.stringify(badArgs)} must fail -32602`);
+    assert.equal(r.json.result, undefined);
+  }
+
+  // Extra field in tools/call params, unknown tool name, extra envelope field, tools/list params
+  const extraParam = await h.mcpCall(
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_current_show', arguments: {}, date: '2026-12-20' } },
+    { token: key.token }
+  );
+  assert.equal(extraParam.json.error.code, -32602);
+
+  const unknownTool = await h.mcpCall(
+    { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_shows', arguments: {} } },
+    { token: key.token }
+  );
+  assert.equal(unknownTool.json.error.code, -32602);
+
+  const extraEnvelope = await h.mcpCall(
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_current_show', arguments: {} }, date: '2026-12-20' },
+    { token: key.token }
+  );
+  assert.equal(extraEnvelope.status, 400);
+  assert.equal(extraEnvelope.json.error.code, -32600);
+
+  const listParams = await h.mcpCall(
+    { jsonrpc: '2.0', id: 6, method: 'tools/list', params: { cursor: 'next' } },
+    { token: key.token }
+  );
+  assert.equal(listParams.json.error.code, -32602);
+});
+
+test('auth matrix: default deny, isolated bearer keys, scope enforcement, immediate revocation, and initialize auth', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+  // Bootstrap admin + approved station to confirm portal tokens/cookies are rejected on new surfaces
+  const boot = await h.req('POST', '/api/admin/bootstrap', {
+    body: { email: 'admin@example.com', password: 'password123', key: 'test-setup-key' }
+  });
+  assert.equal(boot.status, 200);
+  const adminToken = boot.json.token;
+  const deviceCookie = boot.headers.get('set-cookie').split(';')[0];
+
+  await h.req('POST', '/api/register', {
+    body: { email: 'station@example.com', password: 'password123', call_letters: 'WTST', market: 'Aurora' }
+  });
+  const stRow = (await h.req('GET', '/api/admin/stations', { token: adminToken })).json.stations.find((s) => s.email === 'station@example.com');
+  await h.req('PATCH', `/api/admin/stations/${stRow.id}`, { token: adminToken, body: { approved: true, force: true } });
+  const stationToken = (await h.req('POST', '/api/login', { body: { email: 'station@example.com', password: 'password123' } })).json.token;
+  const downloadToken = (await h.req('POST', '/api/download-token', { token: stationToken })).json.t;
+
+  const initBody = {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ops-client', version: '1.0.0' } }
+  };
+  const callBody = {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'get_current_show', arguments: {} }
+  };
+
+  const allTargets = [
+    ['REST', (opts) => h.req('GET', '/api/v1/current-show', opts)],
+    ['MCP initialize', (opts) => h.mcpCall(initBody, opts)],
+    ['MCP tools/call', (opts) => h.mcpCall(callBody, opts)],
+    ['OpenAPI', (opts) => h.req('GET', '/api/v1/openapi.json', opts)],
+    ['Docs', (opts) => h.req('GET', '/docs', opts)]
+  ];
+
+  // 1) Default deny (no keys provisioned) + unauthenticated + wrong credentials
+  const unprovisioned = makeSyntheticKey('ops-unprovisioned-1');
+  const invalidAuthCases = [
+    ['missing header', {}],
+    ['unprovisioned machine key', { token: unprovisioned.token }],
+    ['malformed bearer', { token: 'not-a-valid-key' }],
+    ['admin session token', { token: adminToken }],
+    ['approved station token', { token: stationToken }],
+    ['download token', { token: downloadToken }],
+    ['portal device cookie only', { headers: { Cookie: deviceCookie } }],
+    ['inherited FTP key lookalike', { token: 'ftp_live_1234567890abcdef1234567890abcdef' }]
+  ];
+
+  for (const [authLabel, opts] of invalidAuthCases) {
+    for (const [targetName, fn] of allTargets) {
+      const r = await fn(opts);
+      assert.equal(r.status, 401, `${targetName} with ${authLabel} must return 401`);
+      assertPrivateNoStoreNoValidators(r.headers, `${targetName} ${authLabel}`);
+      assert.equal(r.text.includes('2026-12-20'), false, `${targetName} ${authLabel} leaks no show data`);
+      if (opts.token) {
+        assert.equal(r.text.includes(opts.token), false, `${targetName} ${authLabel} never echoes bearer value`);
+      }
+    }
+  }
+
+  // 2) Provisioned keys with wrong secret, wrong namespace, unapproved status, expired
+  const wrongSecretKey = await h.provisionKey('ops-secret-1');
+  const wrongSecretToken = `${MACHINE_KEY_PREFIX}${wrongSecretKey.keyId}.${crypto.randomBytes(32).toString('base64url')}`;
+  const wrongNs = await h.provisionKey('ops-wrong-ns', { namespace: 'ftpbuddy' });
+  const unapproved = await h.provisionKey('ops-pending-1', { status: 'pending' });
+  const expired = await h.provisionKey('ops-expired-1', { expires_at: '2026-12-20T17:59:59Z' });
+  const noIntegration = await h.provisionKey('ops-noint-1', { integration_id: '' });
+
+  for (const [label, tok] of [
+    ['wrong secret', wrongSecretToken],
+    ['wrong namespace', wrongNs.token],
+    ['unapproved status', unapproved.token],
+    ['expired key', expired.token],
+    ['missing integration_id', noIntegration.token]
+  ]) {
+    for (const [targetName, fn] of allTargets) {
+      const r = await fn({ token: tok });
+      assert.equal(r.status, 401, `${targetName} with ${label} must return 401`);
+      assert.equal(r.text.includes(tok), false);
+    }
+  }
+
+  // 3) Valid approved keys WITHOUT explicit current_show:read scope -> 403, no show data
+  const emptyScopes = await h.provisionKey('ops-noscope-1', { scopes: [] });
+  const wrongScope = await h.provisionKey('ops-wrongscope-1', { scopes: ['shows:list'] });
+  const wildcardScope = await h.provisionKey('ops-wildcard-1', { scopes: ['*'] });
+
+  for (const [label, tok] of [
+    ['empty scopes', emptyScopes.token],
+    ['other scope', wrongScope.token],
+    ['wildcard scope', wildcardScope.token]
+  ]) {
+    for (const [targetName, fn] of allTargets) {
+      const r = await fn({ token: tok });
+      assert.equal(r.status, 403, `${targetName} with ${label} must return 403`);
+      assertPrivateNoStoreNoValidators(r.headers, `${targetName} ${label}`);
+      assert.equal(r.json.error.code, 'insufficient_scope');
+      assert.equal(r.text.includes('2026-12-20'), false, '403 leaks no show data');
+      assert.equal(r.text.includes('"42"'), false);
+    }
+  }
+
+  // 4) Valid key works, then immediate revocation and scope removal take effect on very next request
+  const live = await h.provisionKey('ops-live-1');
+  for (const [targetName, fn] of allTargets) {
+    const ok = await fn({ token: live.token });
+    assert.equal(ok.status, 200, `${targetName} succeeds for valid key`);
+  }
+
+  // Remove scope -> immediate 403
+  await h.store.updateMachineKey(live.keyId, { scopes: [] });
+  for (const [targetName, fn] of allTargets) {
+    assert.equal((await fn({ token: live.token })).status, 403, `${targetName} immediately returns 403 after scope removal`);
+  }
+
+  // Restore scope, then test isolated revocation modes individually -> immediate 401
+  await h.store.updateMachineKey(live.keyId, { scopes: [CURRENT_SHOW_READ_SCOPE], revoked: false, revoked_at: null, status: 'approved' });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 200);
+
+  // (a) revoked_at alone
+  await h.store.updateMachineKey(live.keyId, { revoked_at: '2026-12-20T18:01:00Z' });
+  for (const [targetName, fn] of allTargets) {
+    const r = await fn({ token: live.token });
+    assert.equal(r.status, 401, `${targetName} immediately returns 401 when revoked_at is set`);
+    assert.equal(r.text.includes('2026-12-20'), false);
+  }
+
+  // (b) non-boolean truthy revoked ("true") fails closed
+  await h.store.updateMachineKey(live.keyId, { revoked: 'true', revoked_at: null });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 401);
+
+  // (c) status: "revoked"
+  await h.store.updateMachineKey(live.keyId, { revoked: false, status: 'revoked' });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 401);
+
+  // (d) deleteMachineKey
+  await h.store.updateMachineKey(live.keyId, { status: 'approved' });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 200);
+  await h.store.deleteMachineKey(live.keyId);
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: live.token })).status, 401);
+
+  // 5) Future expires_at lifecycle (valid before expiry, 401 after clock crosses expires_at; timezone-less fails closed)
+  const expiring = await h.provisionKey('ops-expiring-1', { expires_at: '2026-12-20T18:05:00Z' });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: expiring.token })).status, 200);
+  h.setNow('2026-12-20T18:05:00Z');
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: expiring.token })).status, 401);
+  const tzless = await h.provisionKey('ops-tzless-1', { expires_at: '2099-12-20T18:05:00' });
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: tzless.token })).status, 401);
+  // Firestore Timestamp-like expires_at returned by FirestoreStore
+  const fsTsKey = makeSyntheticKey('ops-fsts-1');
+  const origGetKeyTs = h.store.getMachineKey.bind(h.store);
+  h.store.getMachineKey = async (id) => (
+    id === fsTsKey.keyId
+      ? { ...fsTsKey.record, expires_at: { toMillis: () => Date.parse('2026-12-20T19:00:00Z') } }
+      : origGetKeyTs(id)
+  );
+  assert.equal((await h.req('GET', '/api/v1/current-show', { token: fsTsKey.token })).status, 200);
+  h.store.getMachineKey = origGetKeyTs;
+
+  // Confirm stored record contains only one-way digest, never plaintext secret
+  const storedRaw = JSON.stringify(await h.store.getMachineKey(expiring.keyId));
+  assert.equal(storedRaw.includes(expiring.secret), false);
+  assert.equal(storedRaw.includes(expiring.token), false);
+
+  // Auth store failure -> fail closed with 503
+  const origGetKey = h.store.getMachineKey.bind(h.store);
+  h.store.getMachineKey = async () => { throw new Error('SECRET_AUTH_STORE_FAILURE'); };
+  const authOutage = await h.req('GET', '/api/v1/current-show', { token: live.token });
+  assert.equal(authOutage.status, 503);
+  assert.equal(authOutage.json.error.code, 'auth_unavailable');
+  assert.equal(authOutage.text.includes('SECRET_AUTH_STORE_FAILURE'), false);
+  h.store.getMachineKey = origGetKey;
+});
+
+test('protected OpenAPI spec and self-contained HTML docs parity, confidentiality, and zero external assets', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-docs-1');
+
+  const specRes = await h.req('GET', '/api/v1/openapi.json', { token: key.token });
+  assert.equal(specRes.status, 200);
+  assertPrivateNoStoreNoValidators(specRes.headers, 'openapi');
+  const spec = specRes.json;
+  assert.equal(spec.openapi, '3.1.0');
+  assert.equal('servers' in spec, false, 'must not infer API host/servers');
+  assert.ok(spec.info.description.includes('Not a public guide'));
+  assert.deepEqual(spec.paths['/api/v1/current-show'].get.parameters, []);
+  assert.equal(spec.paths['/api/v1/current-show'].get.operationId, CONTRACT.toolName);
+  assert.deepEqual(
+    spec.paths['/api/v1/current-show'].get.responses['200'].content['application/json'].examples.currentEdition.value,
+    { show: { number: '42', airDate: '2026-12-20' } }
+  );
+  assert.deepEqual(
+    spec.paths['/api/v1/current-show'].get.responses['200'].content['application/json'].examples.noCurrentEdition.value,
+    { show: null }
+  );
+  assert.deepEqual(spec.components.schemas.CurrentShowResponse, CURRENT_SHOW_OUTPUT_SCHEMA);
+
+  // Parity with MCP tools/list schemas
+  const listRes = await h.mcpCall({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: key.token });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.result.tools.length, 1);
+  const mcpTool = listRes.json.result.tools[0];
+  assert.equal(mcpTool.name, CONTRACT.toolName);
+  assert.deepEqual(mcpTool.inputSchema, CURRENT_SHOW_INPUT_SCHEMA);
+  assert.deepEqual(mcpTool.outputSchema, CURRENT_SHOW_OUTPUT_SCHEMA);
+  assert.deepEqual(spec['x-mcp'].tools[0], mcpTool);
+
+  // Protected HTML docs
+  const docsRes = await h.req('GET', '/docs', { token: key.token });
+  assert.equal(docsRes.status, 200);
+  assertPrivateNoStoreNoValidators(docsRes.headers, 'docs');
+  assert.match(docsRes.headers.get('content-type'), /^text\/html/);
+  assert.match(docsRes.headers.get('content-security-policy'), /default-src 'none'/);
+  assert.ok(docsRes.text.includes('Not a public guide'));
+  assert.ok(docsRes.text.includes('get_current_show'));
+  assert.ok(docsRes.text.includes('/api/v1/current-show'));
+  assert.ok(docsRes.text.includes('/api/mcp'));
+  assert.ok(docsRes.text.includes('2026-12-20'));
+  assert.ok(docsRes.text.includes('&quot;42&quot;'));
+  assert.equal(/<script/i.test(docsRes.text), false, 'no scripts in docs');
+  assert.equal(/https?:\/\//i.test(docsRes.text), false, 'no external URLs or inferred hosts in docs');
+  assert.equal(/<link\b|<img\b|src=|href=/i.test(docsRes.text), false, 'no external assets in docs');
+
+  // Confidentiality check: no marketing CNAME, Cloud Run service label, or real key patterns
+  for (const bodyText of [specRes.text, docsRes.text]) {
+    for (const forbidden of ['alteredradio.com', 'altered-portal', 'run.app', 'alt_int_']) {
+      assert.equal(bodyText.includes(forbidden), false, `must not contain ${forbidden}`);
+    }
+  }
+});
+
+test('MCP protocol behavior, bounds, Origin validation per transport, rate limits, and unchanged legacy CORS', async () => {
+  const h = await createTestHarness({ nowMs: Date.parse('2026-12-20T18:00:00Z') });
+  const key = await h.provisionKey('ops-proto-1');
+  await h.store.putShow(42, { number: 42, title: 'Show 42', air_date: '2026-12-20', status: 'published', breaks: [] });
+
+  // 1) initialize + version negotiation + notifications/initialized -> 202
+  const initOk = await h.mcpCall({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'handoff', version: '1.0' } }
+  }, { token: key.token });
+  assert.equal(initOk.status, 200);
+  assert.equal(initOk.headers.get('mcp-protocol-version'), '2025-06-18');
+  assert.equal(initOk.json.result.protocolVersion, '2025-06-18');
+  assert.deepEqual(initOk.json.result.capabilities, { tools: { listChanged: false } });
+  assert.ok(initOk.json.result.instructions.includes('Not a public guide'));
+
+  const initFallback = await h.mcpCall({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'initialize',
+    params: { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'future-client' } }
+  }, { token: key.token, headers: { 'MCP-Protocol-Version': '2099-01-01' } });
+  assert.equal(initFallback.status, 200, 'initialize negotiates version even if client sends newer MCP-Protocol-Version header');
+  assert.equal(initFallback.json.result.protocolVersion, '2025-06-18');
+
+  const notif = await h.mcpCall(
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { token: key.token, headers: { 'MCP-Protocol-Version': '2025-06-18' } }
+  );
+  assert.equal(notif.status, 202);
+  assert.equal(notif.text, '');
+  assertPrivateNoStoreNoValidators(notif.headers, 'MCP notification 202');
+
+  // Notification with unsupported MCP-Protocol-Version header -> 400
+  const badNotifProto = await h.mcpCall(
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { token: key.token, headers: { 'MCP-Protocol-Version': '1999-01-01' } }
+  );
+  assert.equal(badNotifProto.status, 400);
+
+  // Standard MCP _meta on tools/call params is accepted while arguments stays strictly empty
+  const withMeta = await h.mcpCall({
+    jsonrpc: '2.0',
+    id: 'meta-1',
+    method: 'tools/call',
+    params: { name: 'get_current_show', arguments: {}, _meta: { progressToken: 1 } }
+  }, { token: key.token });
+  assert.equal(withMeta.status, 200);
+  assert.deepEqual(withMeta.json.result.structuredContent, { show: { number: '42', airDate: '2026-12-20' } });
+
+  // 2) POST-only enforcement on /api/mcp
+  for (const m of ['GET', 'DELETE', 'PUT', 'PATCH']) {
+    const r = await h.req(m, '/api/mcp', { token: key.token });
+    assert.equal(r.status, 405, `${m} /api/mcp must return 405`);
+    assert.equal(r.headers.get('allow'), 'POST');
+    assertPrivateNoStoreNoValidators(r.headers, `${m} /api/mcp`);
+  }
+
+  // 3) Content-Type, Accept, MCP-Protocol-Version, malformed JSON, batch array, unknown method, oversized payload
+  const badCt = await h.req('POST', '/api/mcp', {
+    token: key.token,
+    headers: { 'Content-Type': 'text/plain' },
+    rawBody: '{}'
+  });
+  assert.equal(badCt.status, 415);
+
+  for (const badAcceptVal of ['text/html', 'text/event-stream', 'application/json;q=0, text/html', '*/*;q=0']) {
+    const badAccept = await h.mcpCall(
+      { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      { token: key.token, headers: { Accept: badAcceptVal } }
+    );
+    assert.equal(badAccept.status, 406, `Accept: ${badAcceptVal} must return 406`);
+  }
+
+  for (const badProto of ['1999-01-01', '', '   ']) {
+    const badProtoHeader = await h.mcpCall(
+      { jsonrpc: '2.0', id: 4, method: 'tools/list' },
+      { token: key.token, headers: { 'MCP-Protocol-Version': badProto } }
+    );
+    assert.equal(badProtoHeader.status, 400, `MCP-Protocol-Version: "${badProto}" must return 400`);
+  }
+
+  const emptyPost = await h.req('POST', '/api/mcp', {
+    token: key.token,
+    headers: { 'Content-Type': 'application/json' },
+    rawBody: ''
+  });
+  assert.equal(emptyPost.status, 400);
+  assert.equal(emptyPost.json.error.code, -32700);
+
+  const badJson = await h.req('POST', '/api/mcp', {
+    token: key.token,
+    headers: { 'Content-Type': 'application/json' },
+    rawBody: '{not-valid-json'
+  });
+  assert.equal(badJson.status, 400);
+  assert.equal(badJson.json.error.code, -32700);
+
+  const batchReq = await h.mcpCall(
+    [{ jsonrpc: '2.0', id: 5, method: 'tools/list' }],
+    { token: key.token }
+  );
+  assert.equal(batchReq.status, 400);
+  assert.equal(batchReq.json.error.code, -32600);
+
+  const unknownMethod = await h.mcpCall(
+    { jsonrpc: '2.0', id: 6, method: 'resources/list' },
+    { token: key.token }
+  );
+  assert.equal(unknownMethod.status, 200);
+  assert.equal(unknownMethod.json.error.code, -32601);
+
+  const hugeBody = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list', pad: 'x'.repeat(20 * 1024) });
+  const tooLarge = await h.req('POST', '/api/mcp', {
+    token: key.token,
+    headers: { 'Content-Type': 'application/json' },
+    rawBody: hugeBody
+  });
+  assert.equal(tooLarge.status, 413);
+  assertPrivateNoStoreNoValidators(tooLarge.headers, 'MCP 413');
+
+  // Chunked oversized POST (>16 KB without Content-Length) hits streaming byte cap cleanly without crashing
+  const chunkedTooLarge = await h.rawHttp({
+    method: 'POST',
+    path: '/api/mcp',
+    headers: {
+      Authorization: `Bearer ${key.token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'Transfer-Encoding': 'chunked'
+    },
+    body: hugeBody
+  });
+  assert.equal(chunkedTooLarge.status, 413);
+  assert.equal(chunkedTooLarge.headers.connection, 'close');
+  assert.equal(chunkedTooLarge.headers['cache-control'], 'private, no-store');
+
+  // 4) Origin validation per transport (no widened CORS) vs unchanged legacy CORS
+  for (const origin of ['https://evil.example', 'https://www.alteredradio.com', 'null']) {
+    for (const urlPath of ['/api/v1/current-show', '/api/v1/openapi.json', '/docs']) {
+      const restOrigin = await h.req('GET', urlPath, { token: key.token, headers: { Origin: origin } });
+      assert.equal(restOrigin.status, 403, `GET ${urlPath} rejects Origin ${origin}`);
+      assertPrivateNoStoreNoValidators(restOrigin.headers, `GET ${urlPath} Origin ${origin}`);
+
+      const optRest = await h.req('OPTIONS', urlPath, { headers: { Origin: origin } });
+      assert.equal(optRest.status, 403, `OPTIONS ${urlPath} rejects Origin ${origin}`);
+      assertPrivateNoStoreNoValidators(optRest.headers, `OPTIONS ${urlPath} Origin ${origin}`);
+    }
+
+    const mcpOrigin = await h.mcpCall(
+      { jsonrpc: '2.0', id: 8, method: 'tools/list' },
+      { token: key.token, headers: { Origin: origin } }
+    );
+    assert.equal(mcpOrigin.status, 403, `MCP rejects Origin ${origin}`);
+    assertPrivateNoStoreNoValidators(mcpOrigin.headers, `MCP Origin ${origin}`);
+
+    const optOrigin = await h.req('OPTIONS', '/api/mcp', { headers: { Origin: origin } });
+    assert.equal(optOrigin.status, 403, `OPTIONS /api/mcp rejects Origin ${origin}`);
+    assertPrivateNoStoreNoValidators(optOrigin.headers, `OPTIONS /api/mcp Origin ${origin}`);
+  }
+
+  // DNS rebinding attempt (matching spoofed Host + Origin) is still rejected
+  const dnsRebind = await h.rawHttp({
+    method: 'POST',
+    path: '/api/mcp',
+    headers: {
+      Host: 'rebind.example',
+      Origin: 'http://rebind.example',
+      Authorization: `Bearer ${key.token}`,
+      'Content-Type': 'application/json',
+      'Content-Length': '2'
+    },
+    body: '{}'
+  });
+  assert.equal(dnsRebind.status, 403);
+  assert.equal(dnsRebind.headers['access-control-allow-origin'], undefined);
+
+  // Legacy route CORS & public behavior remain completely unchanged
+  const legacyAllowed = await h.req('GET', '/api/current-show', { headers: { Origin: 'https://www.alteredradio.com' } });
+  assert.equal(legacyAllowed.status, 200);
+  assert.equal(legacyAllowed.headers.get('access-control-allow-origin'), 'https://www.alteredradio.com');
+  assert.equal(legacyAllowed.headers.get('cache-control'), 'public, max-age=10');
+  assert.equal(legacyAllowed.json.number, 42);
+
+  // 5) Rate limiting on REST, MCP, and docs (isolated from legacy /api/current-show)
+  const ipHeaders = { 'X-Forwarded-For': '198.51.100.77' };
+  for (let i = 0; i < 60; i++) {
+    const r = await h.req('GET', '/api/v1/current-show', { token: key.token, headers: ipHeaders });
+    assert.equal(r.status, 200, `REST request ${i + 1} within limit`);
+  }
+  const overRest = await h.req('GET', '/api/v1/current-show', { token: key.token, headers: ipHeaders });
+  assert.equal(overRest.status, 429);
+  assertPrivateNoStoreNoValidators(overRest.headers, 'REST 429');
+
+  const mcpIp = { 'X-Forwarded-For': '198.51.100.78' };
+  for (let i = 0; i < 60; i++) {
+    const r = await h.mcpCall({ jsonrpc: '2.0', id: i, method: 'tools/list' }, { token: key.token, headers: mcpIp });
+    assert.equal(r.status, 200, `MCP request ${i + 1} within limit`);
+  }
+  const overMcp = await h.mcpCall({ jsonrpc: '2.0', id: 99, method: 'tools/list' }, { token: key.token, headers: mcpIp });
+  assert.equal(overMcp.status, 429);
+  assertPrivateNoStoreNoValidators(overMcp.headers, 'MCP 429');
+
+  const docsIp = { 'X-Forwarded-For': '198.51.100.79' };
+  for (let i = 0; i < 60; i++) {
+    const r = await h.req('GET', '/docs', { token: key.token, headers: docsIp });
+    assert.equal(r.status, 200, `Docs request ${i + 1} within limit`);
+  }
+  const overDocs = await h.req('GET', '/docs', { token: key.token, headers: docsIp });
+  assert.equal(overDocs.status, 429);
+  assertPrivateNoStoreNoValidators(overDocs.headers, 'Docs 429');
+
+  // Legacy endpoint is unaffected by the internal limiters, and /api/shows on_air shares the rollover rule
+  const legacyStillOk = await h.req('GET', '/api/current-show', { headers: ipHeaders });
+  assert.equal(legacyStillOk.status, 200);
+
+  const boot = await h.req('POST', '/api/admin/bootstrap', {
+    body: { email: 'team-roll@example.com', password: 'password123', key: 'test-setup-key' }
+  });
+  assert.equal(boot.status, 200);
+  await h.store.putShow(43, { number: 43, title: 'Next', air_date: '2026-12-27', status: 'published', breaks: [] });
+  const showsBefore = await h.req('GET', '/api/shows', { token: boot.json.token });
+  assert.equal(showsBefore.json.on_air, 42);
+  h.setNow('2026-12-27T06:00:01Z');
+  const showsAfter = await h.req('GET', '/api/shows', { token: boot.json.token });
+  assert.equal(showsAfter.json.on_air, 43);
+});
