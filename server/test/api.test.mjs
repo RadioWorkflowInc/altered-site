@@ -20,6 +20,7 @@ const { makeStore } = await import('../src/store.js');
 const { makeFiles } = await import('../src/files.js');
 const { outbox } = await import('../src/mail.js');
 const { config } = await import('../src/config.js');
+const { currentTermsSnapshot } = await import('../src/agreement.js');
 const { Readable } = await import('node:stream');
 
 const store = await makeStore();
@@ -766,7 +767,8 @@ const application = (over = {}) => ({
   air_day: 'Sunday', air_time: '9:00 am', program_director: { name: 'Pat', email: 'PD@example.com', phone: '555-0100' }, traffic_director: { position: 'Office Manager', name: 'Lee', email: 'lee@example.com', phone: '(555) 010-0101' },
   contacts: [{ position: 'General Manager', name: 'Gil', email: 'gil@example.com', phone: '555-0102' }],
   additional_stations: [{ call_letters: 'wtwo', station_name: 'Two FM', city: 'Elgin, IL', market: 'Elgin', air_day: 'Sunday', air_time: '8am' }, {}],
-  agree: true, signed_name: 'Sam Signer', signed_title: 'General Manager', signature: PNG_SIG, agreement_version: '2026-12', ...over });
+  agree: true, signed_name: 'Sam Signer', signed_title: 'General Manager', signature: PNG_SIG,
+  agreement_version: '2026-12', agreement_hash: currentTermsSnapshot().content_hash, ...over });
 async function agreementApp() {
   const st = await makeStore();
   const srv = createApp({ store: st, files: await makeFiles(), requireAgreement: true }).listen(0);
@@ -782,9 +784,12 @@ async function agreementApp() {
 
 test('agreement: terms are public and carry the current clock and name', async () => {
   const f = await agreementApp();
-  const t = (await call('GET', '/api/agreement-terms', { at: f.at })).data;
+  const r = await call('GET', '/api/agreement-terms', { at: f.at });
+  const t = r.data;
   assert.equal(t.required, true);
   assert.equal(t.version, '2026-12');
+  assert.match(t.content_hash, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(r.headers.get('cache-control'), 'no-store');
   assert.match(t.title, /^Altered with Fletcher Ford/);
   assert.ok(t.station_terms.some((x) => x.includes('3 minutes per hour') && x.includes('6 minutes of local inventory')));
   assert.ok(![...t.station_terms, ...t.network_terms, ...t.general_terms, t.title].some((x) => /ALTered|4 minutes|8 minutes/.test(x)));
@@ -794,9 +799,10 @@ test('agreement: an application must be complete and signed', async () => {
   const f = await agreementApp();
   assert.equal((await f.reg('a@example.com', undefined)).status, 400);
   const cases = { station_name: '', address: '', website: '', traffic_director: { name: 'Lee' }, contacts: [{ name: 'Gil' }], licensee: '', city: '', air_day: 'Funday', air_time: '25:00', agree: false, signed_name: '', signed_title: '', signature: '',
-    agreement_version: '2025-01' };
+    agreement_version: '2025-01', agreement_hash: '', agreement_hash_bad: 'x' };
   for (const [k, v] of Object.entries(cases)) {
-    const r = await f.reg('a@example.com', application({ [k]: v }));
+    const patch = k === 'agreement_hash_bad' ? { agreement_hash: 'sha256:' + '0'.repeat(64) } : { [k]: v };
+    const r = await f.reg('a@example.com', application(patch));
     assert.equal(r.status, 400, k + ' should be refused');
   }
   assert.equal((await f.reg('a@example.com', application({ signature: 'data:image/svg+xml;base64,AAAA' }))).status, 400);

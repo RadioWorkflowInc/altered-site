@@ -36,7 +36,7 @@
     catch (e) { throw new Error('Could not reach the server. Check your connection and try again.'); }
     var data = null;
     try { data = await r.json(); } catch (e) {}
-    if (!r.ok) { var err = new Error((data && data.error) || 'Something went wrong. Please try again.'); err.status = r.status; throw err; }
+    if (!r.ok) { var err = new Error((data && data.error) || 'Something went wrong. Please try again.'); err.status = r.status; if (data && data.code) err.code = data.code; throw err; }
     if (data && data.device && data.station && data.station.email) keepDevice(data.station.email, data.device);
     return data;
   };
