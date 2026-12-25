@@ -1,12 +1,18 @@
 // API tests against the in-memory data layer and a temp folder. Run: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 process.env.NODE_ENV = 'test';
 process.env.DATA_BACKEND = 'memory';
+delete process.env.DATA_FILE;
 process.env.FILES_BACKEND = 'local';
 process.env.LOCAL_FILES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'altered-'));
 process.env.SESSION_SECRET = 'test-secret-test-secret-test-secret-123';
@@ -22,7 +28,23 @@ const { outbox } = await import('../src/mail.js');
 const { config } = await import('../src/config.js');
 const { Readable } = await import('node:stream');
 
-const store = await makeStore();
+function assertMemoryStoreIsolated(st) {
+  assert.equal(Object.hasOwn(process.env, 'DATA_FILE'), false, 'DATA_FILE env var must be unset before config/app import');
+  assert.equal(Object.hasOwn(config, 'dataFile'), true, 'config must define dataFile');
+  assert.equal(config.dataBackend, 'memory', 'test suite must use the memory data backend');
+  assert.equal(config.dataFile, '', 'config.dataFile must be empty so tests never bind a backing file');
+  assert.equal(st.constructor?.name, 'MemoryStore', 'store must be an in-memory MemoryStore');
+  assert.equal(Object.hasOwn(st, 'file'), true, 'MemoryStore must expose its file property');
+  assert.equal(st.file, '', 'MemoryStore must have no backing file');
+}
+
+async function makeIsolatedStore() {
+  const st = await makeStore();
+  assertMemoryStoreIsolated(st);
+  return st;
+}
+
+const store = await makeIsolatedStore();
 const app = createApp({ store, files: await makeFiles() });
 const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -43,7 +65,8 @@ async function freshApp() {
   return (await freshSetup()).at;
 }
 async function freshSetup({ store: st, files: fl } = {}) {
-  st = st || await makeStore();
+  st = st || await makeIsolatedStore();
+  assertMemoryStoreIsolated(st);
   const srv = createApp({ store: st, files: fl || await makeFiles() }).listen(0);
   test.after(() => srv.close());
   return { at: `http://127.0.0.1:${srv.address().port}`, store: st };
@@ -74,6 +97,53 @@ const day = (offset) => {
 };
 
 let admin, station;
+
+test('test harness clears inherited DATA_FILE and keeps memory stores unbacked', async () => {
+  assertMemoryStoreIsolated(store);
+  assert.deepEqual(await store.listStations(), [], 'top-level memory store starts empty without preloaded file state');
+  assert.deepEqual(await store.listShows(), [], 'top-level memory store starts without preloaded shows');
+
+  const first = await makeIsolatedStore();
+  assert.equal(await first.createStation('iso-station', { email: 'iso@example.com' }), true);
+  await first.putShow(999, { number: 999, title: 'Isolation Probe', status: 'draft', breaks: [] });
+  assert.equal(await first.claim('iso-marker'), true);
+
+  const second = await makeIsolatedStore();
+  assert.equal(await second.getStation('iso-station'), null, 'fresh memory store must not read state written by another store');
+  assert.equal(await second.getShow(999), null, 'fresh memory store must not read shows written by another store');
+  assert.equal(await second.claim('iso-marker'), true, 'fresh memory store must not share meta claims through a backing file');
+  assert.deepEqual(await second.listStations(), []);
+  assert.deepEqual(await second.listShows(), []);
+  assert.equal(await store.getStation('iso-station'), null, 'top-level store remains isolated from fresh stores');
+
+  // Verify the harness itself clears an inherited DATA_FILE even when the outer test run has DATA_FILE unset.
+  if (process.env.ALTERED_DATA_FILE_CHILD_CHECK !== '1') {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'altered-data-file-check-'));
+    const sentinelPath = path.join(tmpDir, 'synthetic-data.json');
+    const sentinelPayload = JSON.stringify({
+      sentinel: 'regression-untouched',
+      stations: { 'sentinel-station': { id: 'sentinel-station', email: 'sentinel@example.com' } },
+      shows: { 777: { number: 777, title: 'Sentinel', status: 'draft', breaks: [] } },
+      meta: { 'iso-marker': '2026-01-01T00:00:00.000Z' }
+    }) + '\n';
+    fs.writeFileSync(sentinelPath, sentinelPayload, 'utf8');
+    const childEnv = { ...process.env, DATA_FILE: sentinelPath, ALTERED_DATA_FILE_CHILD_CHECK: '1' };
+    for (const k of Object.keys(childEnv)) if (k.startsWith('NODE_TEST')) delete childEnv[k];
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        process.execPath,
+        ['--test', '--test-reporter=tap', '--test-name-pattern=^test harness clears inherited DATA_FILE and keeps memory stores unbacked$', fileURLToPath(import.meta.url)],
+        { env: childEnv, encoding: 'utf8', timeout: 30_000 }
+      );
+      assert.match(stdout + stderr, /^# tests 1$/m, 'child runner must execute the isolation regression test');
+      assert.match(stdout + stderr, /^# pass 1$/m, 'child test must pass the isolation regression test');
+      assert.match(stdout + stderr, /^# fail 0$/m, 'child test must have zero failures');
+      assert.equal(fs.readFileSync(sentinelPath, 'utf8'), sentinelPayload, 'inherited DATA_FILE sentinel must remain byte-for-byte unchanged');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
 
 test('health and CORS', async () => {
   const r = await fetch(base + '/api/health', { headers: { Origin: 'https://www.alteredradio.com' } });
@@ -363,7 +433,7 @@ test('the public site sees only the show on the air', async () => {
 });
 
 test('the current show is loaded once a minute at most, and rate limited', async () => {
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   let loads = 0;
   const listShows = st.listShows.bind(st);
   st.listShows = async () => { loads++; await new Promise((r) => setTimeout(r, 20)); return listShows(); };
@@ -587,7 +657,7 @@ test('a trusted browser is limited per device, not by a shared address', async (
 
 test('one address gets at most 20 sign-ups a day', async () => {
   let now = Date.now();
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   const srv = createApp({ store: st, files: await makeFiles(), clock: () => now }).listen(0);
   test.after(() => srv.close());
   const at = `http://127.0.0.1:${srv.address().port}`;
@@ -615,7 +685,7 @@ test('the sign-up email does not repeat what the caller typed, and is capped per
   const before = config.notifyEmail;
   config.notifyEmail = 'team@example.com';
   t.after(() => { config.notifyEmail = before; });
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   const srv = createApp({ store: st, files: await makeFiles(), registerMaxConfirms: 2 }).listen(0);
   test.after(() => srv.close());
   const at = `http://127.0.0.1:${srv.address().port}`;
@@ -684,7 +754,7 @@ test('a download that stops half way closes the file reads', async () => {
     save: async () => {}, size: async () => 1e9,
     read: () => { const r = new Readable({ read() { this.push(Buffer.alloc(16384, 1)); } }); opened.push(r); return r; }
   };
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   await st.putShow(9, { number: 9, title: 'Long', status: 'published', air_date: day(-1), breaks: [1, 2, 3].map((n) => ({ n, title: '', seconds: 1, has_file: true })) });
   const f = await freshWithAdmin({ store: st, files });
   const quit = async (url) => {
@@ -724,7 +794,7 @@ test('a file that fails in a ZIP does not bring the server down', async (t) => {
       opened.push(r); return r;
     }
   };
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   await st.putShow(9, { number: 9, title: 'Broken', status: 'published', air_date: day(-1), breaks: [1, 2, 3].map((n) => ({ n, title: '', seconds: 1, has_file: true })) });
   const f = await freshWithAdmin({ store: st, files });
   // A read that breaks after one chunk, and a later file that is missing outright.
@@ -768,7 +838,7 @@ const application = (over = {}) => ({
   additional_stations: [{ call_letters: 'wtwo', station_name: 'Two FM', city: 'Elgin, IL', market: 'Elgin', air_day: 'Sunday', air_time: '8am' }, {}],
   agree: true, signed_name: 'Sam Signer', signed_title: 'General Manager', signature: PNG_SIG, agreement_version: '2026-12', ...over });
 async function agreementApp() {
-  const st = await makeStore();
+  const st = await makeIsolatedStore();
   const srv = createApp({ store: st, files: await makeFiles(), requireAgreement: true }).listen(0);
   test.after(() => srv.close());
   const at = `http://127.0.0.1:${srv.address().port}`;
