@@ -6,7 +6,7 @@ import archiver from 'archiver';
 import { config } from './config.js';
 import { sign, verify, hashPassword, checkPassword, safeEqual, stationId } from './auth.js';
 import { sendMail, mailEnabled } from './mail.js';
-import { agreementTerms, agreementView, completedAgreementText, parseApplication } from './agreement.js';
+import { agreementTerms, agreementView, completedAgreementText, parseApplication, verifiedTermsSnapshot } from './agreement.js';
 import { ftpBuddyEnabled, provisionStationFtp, pushShowToFtpDrop, revokeStationFtp, rotateStationFtpPassword, setStationFtpStatus } from './ftpbuddy.js';
 
 const SESSION_TTL = 30 * 24 * 3600;
@@ -53,7 +53,12 @@ function publicStation(s) {
     approved: !!s.approved, is_admin: !!s.is_admin, created_at: s.created_at,
     station_name: s.station_name || '', licensee: s.licensee || '', city: s.city || '', air_day: s.air_day || '', air_time: s.air_time || '',
     // The signature image itself is only sent by the agreement routes.
-    agreement: s.agreement ? { version: s.agreement.version, signed_name: s.agreement.signed_name, signed_title: s.agreement.signed_title, signed_at: s.agreement.signed_at } : null,
+    agreement: s.agreement ? {
+      version: typeof s.agreement.version === 'string' ? s.agreement.version : null,
+      signed_name: typeof s.agreement.signed_name === 'string' ? s.agreement.signed_name : '',
+      signed_title: typeof s.agreement.signed_title === 'string' ? s.agreement.signed_title : '',
+      signed_at: typeof s.agreement.signed_at === 'string' ? s.agreement.signed_at : null
+    } : null,
     approved_at: s.approved_at || null,
     delivery_method: s.delivery_method || 'portal',
     ftp_host: s.ftp_host || null,
@@ -67,7 +72,7 @@ function publicStation(s) {
 function adminStation(s) {
   return { ...publicStation(s), address: s.address || '', website: s.website || '',
     program_director: s.program_director || null, traffic_director: s.traffic_director || null, contacts: s.contacts || [],
-    additional_stations: s.additional_stations || [], signed_ip: s.agreement ? s.agreement.ip : null,
+    additional_stations: s.additional_stations || [], signed_ip: s.agreement && typeof s.agreement.ip === 'string' ? s.agreement.ip : null,
     delivery_method: s.delivery_method || 'portal' };
 }
 function publicShow(s) {
@@ -133,7 +138,8 @@ export function limiter(max, windowMs, { maxKeys = 20000, now: clock = Date.now,
 
 const tooMany = (res) => res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
 
-export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now, requireAgreement = config.requireAgreement }) {
+export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CONFIRMS, clock = Date.now, requireAgreement = config.requireAgreement, termsSource = null }) {
+  const currentTerms = () => (typeof termsSource === 'function' ? termsSource() : termsSource);
   const app = express();
   // Cloud Run has exactly one proxy in front (the Google front end), which appends the
   // real client address to X-Forwarded-For. Trust that one hop only; anything further
@@ -261,8 +267,8 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     // address recorded with the signature are the server's, not anything the page sent.
     let application = null;
     if (b.application || requireAgreement) {
-      const parsed = parseApplication(b.application, { ip: req.ip, now: Date.now() });
-      if (parsed.error) return bad(res, 400, parsed.error);
+      const parsed = parseApplication(b.application, { ip: req.ip, now: Date.now(), terms: currentTerms() });
+      if (parsed.error) return res.status(400).json({ error: parsed.error, ...(parsed.code ? { code: parsed.code } : {}) });
       application = parsed.application;
       if (!str(b.format, 40)) return bad(res, 400, 'Choose your station format.');
       if (!str(b.contact_name, 80)) return bad(res, 400, 'Enter your name.');
@@ -561,8 +567,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
 
   // The agreement's wording, for the application page. Public: it is the same for everyone.
   app.get('/api/agreement-terms', limiter(60, 60 * 1000), (req, res) => {
-    res.set('Cache-Control', 'public, max-age=300');
-    res.json({ ...agreementTerms(), required: requireAgreement });
+    res.json({ ...agreementTerms(currentTerms()), required: requireAgreement });
   });
 
   // A station's own completed agreement (works before approval, so they can see what they signed).
@@ -577,7 +582,7 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     const s = await store.getStation(req.params.id);
     const view = s ? agreementView(s) : null;
     if (!view) return bad(res, 404, 'This station has no signed agreement.');
-    res.json({ agreement: { ...view, signed_ip: s.agreement.ip, email: s.email } });
+    res.json({ agreement: { ...view, signed_ip: typeof s.agreement.ip === 'string' ? s.agreement.ip : null, email: s.email } });
   }));
 
   app.get('/api/admin/stations', auth, admin, wrap(async (req, res) => {
@@ -621,7 +626,12 @@ export function createApp({ store, files, registerMaxConfirms = REGISTER_MAX_CON
     let approvalMailFailed = false;
     if (want && !s.approved) {
       const ftpNote = ftp_setup ? `\n\nAUTOMATIC FTP DELIVERY:\n${ftp_setup.setupCard}\nFiles: ALT-01.mp3 through ALT-08.mp3 (switched each Wednesday at 6:00 AM CT for Sunday's show).` : '';
-      const copy = after.agreement ? `\n\nYour completed agreement is below, and you can view it any time after you log in.\n\n${completedAgreementText(after)}` : '';
+      const hasVerifiedCopy = !!(after.agreement && verifiedTermsSnapshot(after.agreement));
+      const copy = after.agreement
+        ? (hasVerifiedCopy
+          ? `\n\nYour completed agreement is below, and you can view it any time after you log in.\n\n${completedAgreementText(after)}`
+          : `\n\n${completedAgreementText(after)}`)
+        : '';
       const sent = await sendMail({ to: s.email, subject: 'Your Altered station login is on',
         text: `${s.call_letters} is approved to carry Altered with Fletcher Ford.\n\nLog in for your shows: ${config.siteUrl}/affiliates.html\n\nEvery show has its own number, and shows are posted weeks ahead.${ftpNote}\n\nFletcher Ford\nAltered with Fletcher Ford${copy}` });
       approvalMailFailed = sent === false;

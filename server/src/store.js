@@ -11,13 +11,13 @@ class MemoryStore {
     this.d.meta = this.d.meta || {};
   }
   _save() { if (this.file) fs.writeFileSync(this.file, JSON.stringify(this.d)); }
-  async getStation(id) { return this.d.stations[id] ? { ...this.d.stations[id] } : null; }
+  async getStation(id) { return this.d.stations[id] ? structuredClone(this.d.stations[id]) : null; }
   async createStation(id, data) {
     if (this.d.stations[id]) return false;
-    this.d.stations[id] = { ...data, id }; this._save(); return true;
+    this.d.stations[id] = structuredClone({ ...data, id }); this._save(); return true;
   }
-  async updateStation(id, patch) { Object.assign(this.d.stations[id], patch); this._save(); }
-  async listStations() { return Object.values(this.d.stations).map((s) => ({ ...s })); }
+  async updateStation(id, patch) { Object.assign(this.d.stations[id], structuredClone(patch)); this._save(); }
+  async listStations() { return Object.values(this.d.stations).map((s) => structuredClone(s)); }
   async deleteStation(id) { delete this.d.stations[id]; this._save(); }
   // One login try, decided and recorded in one step (see attemptPatch).
   async loginAttempt(id, attempt) {
