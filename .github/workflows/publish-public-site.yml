@@ -1,0 +1,101 @@
+# Publishes the site from an explicit list: site-publish/public-files.txt.
+#
+# This file belongs at .github/workflows/publish-public-site.yml, where GitHub
+# runs it. The same text is kept in site-publish/publish-public-site.yml.example;
+# the tests check that the two are identical.
+name: Publish public site
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Each job asks for what it needs.
+permissions: {}
+
+# One run at a time per branch. Only main deploys, so there is one deploy at a
+# time, and a running one is never cancelled.
+concurrency:
+  group: publish-public-site-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the build script
+        run: bash site-publish/test-build-public-site.sh
+      - name: Build the site
+        run: bash site-publish/build-public-site.sh . "$RUNNER_TEMP/public-site"
+
+  # A job of its own, so that a skipped deploy never touches the environment.
+  settings:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
+    steps:
+      - name: Read the Pages settings
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" \
+            --jq 'if has("build_type") then .build_type // "not set" else error("no build_type") end'); then
+            echo "::error::Could not read the Pages settings. Nothing was deployed."
+            exit 1
+          fi
+          if [[ $build_type == workflow ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploy skipped: the Pages build type is '$build_type', not 'workflow'."
+          fi
+
+  deploy:
+    needs: [check, settings]
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      needs.settings.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the site
+        run: bash site-publish/build-public-site.sh . "$RUNNER_TEMP/public-site"
+      - name: Upload the built folder
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          # A name per attempt, so that a failed deploy can be run again.
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
